@@ -32,37 +32,30 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<SongInfoSettings>): Promise<void> {
-		//Add current instance to list
+		const { settings, changed } = this.normalizeSettings(ev.payload.settings);
+		ev.payload.settings = settings;
+
+		//Add current instance to list before awaiting async IPC so onWillDisappear can clean it up
 		let instance: Instance = {
 			ev: ev,
-			scrollingInterval: setInterval(this.updateTitle.bind(this), 1000/ev.payload.settings.scrollSpeed, ev),
+			scrollingInterval: undefined,
 			scrollIndices: [0, 0, 0],
-		}
+			lastTitle: "",
+			isUpdatingTitle: false,
+			pendingTitleUpdate: false,
+		};
 		this.instances.push(instance);
 
-		//Initialize empty settings to default values
-		if (!ev.payload.settings.shownText) {
-			let newSettings = ev.payload.settings;
-			newSettings.shownText = [];
-			await ev.action.setSettings(newSettings);
+		//Initialize missing or invalid settings to default values in a single IPC call
+		if (changed) {
+			await ev.action.setSettings(settings);
 		}
-		if (!ev.payload.settings.scrollSpeed ||
-			ev.payload.settings.scrollSpeed < 1 ||
-			ev.payload.settings.scrollSpeed > 10) {
-			let newSettings = ev.payload.settings;
-			newSettings.scrollSpeed = 5;
-			await ev.action.setSettings(newSettings);
+
+		if (!this.instances.includes(instance)) {
+			return;
 		}
-		if (!ev.payload.settings.quadrant) {
-			let newSettings = ev.payload.settings;
-			newSettings.quadrant = "full";
-			await ev.action.setSettings(newSettings);
-		}
-		if (!ev.payload.settings.gapComp) {
-			let newSettings = ev.payload.settings;
-			newSettings.gapComp = true;
-			await ev.action.setSettings(newSettings);
-		}
+
+		await this.syncTitleAndScrolling(instance);
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<SongInfoSettings>): void {
@@ -74,8 +67,7 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 		//Remove instance from list
 		this.instances.splice(instanceIndex, 1);
 
-		clearInterval(instance.scrollingInterval);
-		instance.scrollingInterval = undefined;
+		this.clearScrollingInterval(instance);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent<SongInfoSettings>): Promise<void> {
@@ -94,15 +86,21 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 			return;
 		}
 
-		//Update settings
-		instance.ev.payload.settings = ev.payload.settings;
+		//Normalize and update settings
+		const { settings } = this.normalizeSettings(ev.payload.settings);
+		instance.ev.payload.settings = settings;
 
-		clearInterval(instance.scrollingInterval);
-		instance.scrollingInterval = setInterval(this.updateTitle.bind(this), 1000/instance.ev.payload.settings.scrollSpeed, ev);
-		await this.updateImage(ev);
+		await this.syncTitleAndScrolling(instance);
+		if (this.crrImageURL !== "" && this.instances.includes(instance)) {
+			await this.updateImage(instance.ev);
+		}
 	}
 
 	private async onPlayerInfo(data: PlayerInfoData): Promise<void> {
+		const prevTitle = this.title;
+		const prevArtist = this.artist;
+		const prevAlbum = this.album;
+
 		if (data.song) {
 			this.crrImageURL = data.song.imageSrc ?? "";
 			this.title = data.song.title;
@@ -114,8 +112,18 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 			this.artist = "";
 			this.album = "";
 		}
-		for (let instance of this.instances) {
+
+		const metadataChanged =
+			prevTitle !== this.title || prevArtist !== this.artist || prevAlbum !== this.album;
+
+		for (let instance of [...this.instances]) {
+			if (!this.instances.includes(instance)) continue;
 			if (!instance.ev.action.isKey()) continue;
+			if (metadataChanged) {
+				instance.scrollIndices = [0, 0, 0];
+			}
+			await this.syncTitleAndScrolling(instance);
+			if (!this.instances.includes(instance)) continue;
 			if (this.crrImageURL !== "") {
 				await this.updateImage(instance.ev);
 			} else {
@@ -125,13 +133,143 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 	}
 
 	private async onVideoChanged(data: VideoChangedData): Promise<void> {
+		const prevTitle = this.title;
+		const prevArtist = this.artist;
+		const prevAlbum = this.album;
+
 		this.crrImageURL = data.song.imageSrc ?? "";
 		this.title = data.song.title;
 		this.artist = data.song.artist;
 		this.album = data.song.album ?? "";
-		for (let instance of this.instances) {
-			await this.updateImage(instance.ev);
+
+		const metadataChanged =
+			prevTitle !== this.title || prevArtist !== this.artist || prevAlbum !== this.album;
+
+		for (let instance of [...this.instances]) {
+			if (!this.instances.includes(instance)) continue;
+			if (!instance.ev.action.isKey()) continue;
+			if (metadataChanged) {
+				instance.scrollIndices = [0, 0, 0];
+			}
+			await this.syncTitleAndScrolling(instance);
+			if (!this.instances.includes(instance)) continue;
+			if (this.crrImageURL !== "") {
+				await this.updateImage(instance.ev);
+			} else {
+				await instance.ev.action.setImage("imgs/plugin/category-icon");
+			}
 		}
+	}
+
+	private normalizeScrollSpeed(value: unknown): number {
+		if (value === undefined || value === null || value === "" || typeof value === "boolean") {
+			return 5;
+		}
+		const parsed = Number(value);
+		if (!Number.isFinite(parsed)) {
+			return 5;
+		}
+		return Math.min(10, Math.max(1, parsed));
+	}
+
+	private normalizeSettings(rawSettings: Partial<SongInfoSettings> | undefined): {
+		settings: SongInfoSettings;
+		changed: boolean;
+	} {
+		const current = rawSettings ?? {};
+		let changed = false;
+
+		let shownText: string[];
+		if (Array.isArray(current.shownText)) {
+			shownText = current.shownText;
+		} else {
+			shownText = [];
+			changed = true;
+		}
+
+		const scrollSpeed = this.normalizeScrollSpeed(current.scrollSpeed);
+		if (current.scrollSpeed !== scrollSpeed) {
+			changed = true;
+		}
+
+		let quadrant: string;
+		if (typeof current.quadrant === "string" && current.quadrant.length > 0) {
+			quadrant = current.quadrant;
+		} else {
+			quadrant = "full";
+			changed = true;
+		}
+
+		let gapComp: boolean;
+		if (current.gapComp === undefined) {
+			gapComp = true;
+			changed = true;
+		} else {
+			gapComp = Boolean(current.gapComp);
+			if (current.gapComp !== gapComp) {
+				changed = true;
+			}
+		}
+
+		return {
+			settings: {
+				...current,
+				shownText,
+				scrollSpeed,
+				quadrant,
+				gapComp,
+			},
+			changed,
+		};
+	}
+
+	private needsScrolling(settings: SongInfoSettings): boolean {
+		const shownText = settings.shownText;
+		if (!Array.isArray(shownText) || shownText.length === 0) {
+			return false;
+		}
+		if (shownText.includes("title") && typeof this.title === "string" && this.title.length >= 6) {
+			return true;
+		}
+		if (shownText.includes("artist") && typeof this.artist === "string" && this.artist.length >= 6) {
+			return true;
+		}
+		if (shownText.includes("album") && typeof this.album === "string" && this.album.length >= 6) {
+			return true;
+		}
+		return false;
+	}
+
+	private clearScrollingInterval(instance: Instance): void {
+		if (instance.scrollingInterval !== undefined) {
+			clearInterval(instance.scrollingInterval);
+			instance.scrollingInterval = undefined;
+		}
+	}
+
+	private updateScrollingInterval(instance: Instance): void {
+		this.clearScrollingInterval(instance);
+
+		if (!this.instances.includes(instance) || !instance.ev.action.isKey()) {
+			return;
+		}
+
+		if (!this.needsScrolling(instance.ev.payload.settings)) {
+			return;
+		}
+
+		const scrollSpeed = this.normalizeScrollSpeed(instance.ev.payload.settings.scrollSpeed);
+		instance.scrollingInterval = setInterval(
+			this.updateTitle.bind(this),
+			1000 / scrollSpeed,
+			instance.ev
+		);
+	}
+
+	private async syncTitleAndScrolling(instance: Instance): Promise<void> {
+		this.clearScrollingInterval(instance);
+		await this.updateTitle(instance.ev, true);
+		this.updateScrollingInterval(instance);
 	}
 
 	private async updateImage(ev: WillAppearEvent<SongInfoSettings> | DidReceiveSettingsEvent<SongInfoSettings>) {
@@ -167,30 +305,54 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 	}
 
 	//Scroll position of title, artist, album
-	private async updateTitle(ev: WillAppearEvent<SongInfoSettings> | DidReceiveSettingsEvent<SongInfoSettings>): Promise<void> {
+	private async updateTitle(
+		ev: WillAppearEvent<SongInfoSettings> | DidReceiveSettingsEvent<SongInfoSettings>,
+		forceRefresh: boolean = false
+	): Promise<void> {
 		if (!ev.action.isKey()) return;
 		let instance = findInstance(this.instances, ev) as Instance;
 		if (!instance) return;
+		if (instance.isUpdatingTitle) {
+			if (forceRefresh) {
+				instance.pendingTitleUpdate = true;
+			}
+			return;
+		}
 
-		let text = "";
-		let numShown = 0;
-		if (ev.payload.settings.shownText.includes("title")) {
-			text += this.transformText(this.title, 0, instance);
-			numShown++;
-		}
-		if (ev.payload.settings.shownText.includes("artist")) {
-			if (numShown > 0) {
-				text += "\n";
+		instance.isUpdatingTitle = true;
+		try {
+			let text = "";
+			let numShown = 0;
+			const shownText = instance.ev.payload.settings.shownText ?? [];
+			if (shownText.includes("title")) {
+				text += this.transformText(this.title, 0, instance);
+				numShown++;
 			}
-			text += this.transformText(this.artist, 1, instance);
-		}
-		if (ev.payload.settings.shownText.includes("album")) {
-			if (numShown > 0) {
-				text += "\n";
+			if (shownText.includes("artist")) {
+				if (numShown > 0) {
+					text += "\n";
+				}
+				text += this.transformText(this.artist, 1, instance);
 			}
-			text += this.transformText(this.album, 2, instance);
+			if (shownText.includes("album")) {
+				if (numShown > 0) {
+					text += "\n";
+				}
+				text += this.transformText(this.album, 2, instance);
+			}
+			if (text === instance.lastTitle) {
+				return;
+			}
+			await ev.action.setTitle(text);
+			instance.lastTitle = text;
+		} finally {
+			instance.isUpdatingTitle = false;
 		}
-		await ev.action.setTitle(text);
+
+		if (instance.pendingTitleUpdate && this.instances.includes(instance)) {
+			instance.pendingTitleUpdate = false;
+			await this.updateTitle(instance.ev, false);
+		}
 	}
 
 	public transformText(text: string | undefined, indexId: number, instance: Instance): string {
@@ -234,4 +396,7 @@ type Instance = {
 	ev: WillAppearEvent<SongInfoSettings>;
 	scrollingInterval: NodeJS.Timeout | undefined;
 	scrollIndices: number[];
+	lastTitle: string;
+	isUpdatingTitle: boolean;
+	pendingTitleUpdate: boolean;
 }
