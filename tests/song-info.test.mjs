@@ -17,17 +17,58 @@ const bundleFile = path.join(cacheDir, "song-info-test-bundle.mjs");
 let SongInfo;
 
 function createMockWsClient() {
-	const subscribers = new Map();
-	return {
-		subscribe(type, cb) {
-			if (!subscribers.has(type)) {
-				subscribers.set(type, []);
-			}
-			subscribers.get(type).push(cb);
+	const listeners = new Set();
+	let state = {
+		settings: {
+			host: "127.0.0.1",
+			port: 26538,
+			auth_token: "",
+			auth_ok: true,
+			conn_ok: true,
 		},
+		connected: true,
+		song: null,
+		isPlaying: null,
+		position: 0,
+		volume: null,
+		muted: null,
+		repeat: null,
+		shuffle: null,
+	};
+	return {
+		getState() {
+			return { ...state };
+		},
+		subscribe(listener) {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+		registerVisibleInstance() {},
+		unregisterVisibleInstance() {},
 		async emit(type, data) {
-			for (const cb of subscribers.get(type) ?? []) {
-				await cb(data);
+			if (type === "PLAYER_INFO") {
+				state = {
+					...state,
+					song: data.song ?? null,
+					isPlaying: data.isPlaying ?? null,
+					position: data.position ?? 0,
+					volume: data.volume ?? null,
+					muted: data.muted ?? null,
+					repeat: data.repeat ?? null,
+					shuffle: data.shuffle ?? null,
+				};
+				for (const listener of listeners) {
+					await listener({ reason: "player-info", state: this.getState() });
+				}
+			} else if (type === "VIDEO_CHANGED") {
+				state = {
+					...state,
+					song: data.song ?? null,
+					position: data.position ?? 0,
+				};
+				for (const listener of listeners) {
+					await listener({ reason: "video-changed", state: this.getState() });
+				}
 			}
 		},
 	};
@@ -46,6 +87,7 @@ function createMockEvent(col, row, initialSettings = {}, overrides = {}) {
 			settings,
 		},
 		action: {
+			id: `song-info-${col}-${row}`,
 			isKey: () => true,
 			setTitle: overrides.setTitle
 				? async (text) => {

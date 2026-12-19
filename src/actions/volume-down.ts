@@ -1,21 +1,26 @@
-import streamDeck, { action, KeyDownEvent, SingletonAction } from "@elgato/streamdeck";
-import {ApiClient} from "../common/api-client";
-import {Endpoints} from "../common/endpoints";
-
-type VolumeResponse = {
-	state: number,
-	isMuted: boolean
-}
+import { action, KeyDownEvent, SingletonAction, WillAppearEvent, WillDisappearEvent } from "@elgato/streamdeck";
+import { PlayerStateStore } from "../common/player-state-store";
 
 /**
  * Decrease the volume
  */
 @action({ UUID: "com.kimjammer.youtube-music-controller.volume-down" })
 export class VolumeDown extends SingletonAction<VolumeDownSettings> {
+	constructor(private readonly store: PlayerStateStore) {
+		super();
+	}
+
+	override onWillAppear(ev: WillAppearEvent<VolumeDownSettings>): void {
+		this.store.registerVisibleInstance(ev.action.id, ["volume"]);
+	}
+
+	override onWillDisappear(ev: WillDisappearEvent<VolumeDownSettings>): void {
+		this.store.unregisterVisibleInstance(ev.action.id);
+	}
+
 	override async onKeyDown(ev: KeyDownEvent<VolumeDownSettings>): Promise<void> {
 		try {
-			let volumeStatus: VolumeResponse = await ApiClient.get(Endpoints.Volume);
-			await ApiClient.post(Endpoints.Volume, { volume: volumeStatus.state - 5 });
+			await this.store.adjustVolume(-5);
 		} catch (error) {
 			await ev.action.showAlert();
 		}

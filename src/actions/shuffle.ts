@@ -1,13 +1,8 @@
 import {action, KeyDownEvent, SingletonAction, WillAppearEvent, WillDisappearEvent} from "@elgato/streamdeck";
 import {ApiClient} from "../common/api-client";
 import {Endpoints} from "../common/endpoints";
-import {WsClient} from "../common/ws-client";
-import {DataTypes, PlayerInfoData, ShuffleChangedData} from "../common/api-types";
+import {PlayerStateChangeEvent, PlayerStateStore} from "../common/player-state-store";
 import {findInstance, findInstanceIndex} from "../common/utils";
-
-type ShuffleResponse = {
-	state: boolean;
-}
 
 /**
  * Shuffle queue
@@ -16,31 +11,47 @@ type ShuffleResponse = {
 export class Shuffle extends SingletonAction<ShuffleSettings> {
 	private instances: Instance[] = [];
 
-	constructor(wsClient: WsClient) {
+	constructor(private readonly store: PlayerStateStore) {
 		super();
-		wsClient.subscribe(DataTypes.PlayerInfo, this.onPlayerInfo.bind(this));
-		wsClient.subscribe(DataTypes.ShuffleChanged, this.onShuffleChanged.bind(this));
+		this.store.subscribe(this.onStateChange.bind(this));
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<ShuffleSettings>): Promise<void> {
 		//Add current instance to list
 		let instance: Instance = {
 			ev: ev,
-		}
+		};
 		this.instances.push(instance);
+		this.store.registerVisibleInstance(ev.action.id, ["shuffle"]);
 
-		let shuffleMode: ShuffleResponse = await ApiClient.get(Endpoints.Shuffle);
-		await this.updateImage(shuffleMode.state);
+		const state = this.store.getState();
+		if (state.shuffle !== null) {
+			await this.updateImage(state.shuffle);
+			return;
+		}
+
+		try {
+			const shuffleMode = await this.store.ensureShuffleState();
+			if (shuffleMode !== null) {
+				await this.updateImage(shuffleMode);
+			}
+		} catch {
+			// Ignore transient fetch failures on appear
+		}
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<ShuffleSettings>): void {
+		this.store.unregisterVisibleInstance(ev.action.id);
+
 		let instance = findInstance(this.instances, ev) as Instance;
 		let instanceIndex = findInstanceIndex(this.instances, ev);
 
-		if (!instance || instanceIndex == null) return;
+		if (instance && instanceIndex != null && instanceIndex >= 0) {
+			this.instances.splice(instanceIndex, 1);
+			return;
+		}
 
-		//Remove instance from list
-		this.instances.splice(instanceIndex, 1);
+		this.instances = this.instances.filter((item) => item.ev.action.id !== ev.action.id);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent<ShuffleSettings>): Promise<void> {
@@ -51,12 +62,12 @@ export class Shuffle extends SingletonAction<ShuffleSettings> {
 		}
 	}
 
-	private async onPlayerInfo(data: PlayerInfoData): Promise<void> {
-		await this.updateImage(data.shuffle);
-	}
-
-	private async onShuffleChanged(data: ShuffleChangedData): Promise<void> {
-		await this.updateImage(data.shuffle);
+	private async onStateChange(event: PlayerStateChangeEvent): Promise<void> {
+		if (event.reason === "player-info" || event.reason === "shuffle-changed") {
+			if (event.state.shuffle !== null) {
+				await this.updateImage(event.state.shuffle);
+			}
+		}
 	}
 
 	private async updateImage(state: boolean) {

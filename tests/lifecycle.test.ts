@@ -8,6 +8,7 @@ import { Shuffle } from "../src/actions/shuffle";
 import { ApiClient } from "../src/common/api-client";
 import { DataTypes } from "../src/common/api-types";
 import { Endpoints } from "../src/common/endpoints";
+import { PlayerStateStore } from "../src/common/player-state-store";
 import { GlobalSettings } from "../src/common/types";
 import { findInstance, findInstanceIndex } from "../src/common/utils";
 import type { WsClient } from "../src/common/ws-client";
@@ -170,11 +171,14 @@ describe("action lifecycle leak regressions", () => {
 	});
 
 	afterEach(() => {
+		ApiClient.setSettingsAccessor(null);
 		mock.restoreAll();
 	});
 
 	it("TogglePlay registers one global settings listener and cleans up standard & multi-action keys over 100 cycles", async () => {
-		const togglePlay = new TogglePlay(mockWs as unknown as WsClient);
+		const store = new PlayerStateStore(mockWs as unknown as WsClient);
+		await store.initialize();
+		const togglePlay = new TogglePlay(store);
 		assert.equal(globalSettingsListeners.length, 1);
 
 		const allHistoricalKeys: MockKeyRecord[] = [];
@@ -229,7 +233,9 @@ describe("action lifecycle leak regressions", () => {
 	});
 
 	it("ToggleMute cleans up standard & multi-action keys on disappear over 100 cycles", async () => {
-		const toggleMute = new ToggleMute(mockWs as unknown as WsClient);
+		const store = new PlayerStateStore(mockWs as unknown as WsClient);
+		await store.initialize();
+		const toggleMute = new ToggleMute(store);
 		const allHistoricalKeys: MockKeyRecord[] = [];
 
 		for (let i = 0; i < 100; i++) {
@@ -266,8 +272,10 @@ describe("action lifecycle leak regressions", () => {
 	});
 
 	it("Repeat and Shuffle clean up standard & multi-action keys over 100 cycles", async () => {
-		const repeat = new Repeat(mockWs as unknown as WsClient);
-		const shuffle = new Shuffle(mockWs as unknown as WsClient);
+		const store = new PlayerStateStore(mockWs as unknown as WsClient);
+		await store.initialize();
+		const repeat = new Repeat(store);
+		const shuffle = new Shuffle(store);
 		const historicalRepeat: MockKeyRecord[] = [];
 		const historicalShuffle: MockKeyRecord[] = [];
 
@@ -308,8 +316,10 @@ describe("action lifecycle leak regressions", () => {
 	});
 
 	it("deduplicates repeated onWillAppear calls for the same action.id in TogglePlay and ToggleMute", async () => {
-		const togglePlay = new TogglePlay(mockWs as unknown as WsClient);
-		const toggleMute = new ToggleMute(mockWs as unknown as WsClient);
+		const store = new PlayerStateStore(mockWs as unknown as WsClient);
+		await store.initialize();
+		const togglePlay = new TogglePlay(store);
+		const toggleMute = new ToggleMute(store);
 
 		const tpKey = createMockEvent({ id: "dup-tp", column: 0, row: 0 });
 		const tmKey = createMockEvent({ id: "dup-tm", column: 1, row: 0 });
@@ -326,11 +336,7 @@ describe("action lifecycle leak regressions", () => {
 	it("skips title and image updates if key disappears before async initialization resolves", async () => {
 		let resolveSong!: (value: any) => void;
 		let resolveVolume!: (value: any) => void;
-		let resolveSettings!: (value: GlobalSettings) => void;
 
-		mock.method(streamDeck.settings, "getGlobalSettings", () => new Promise<GlobalSettings>((r) => {
-			resolveSettings = r;
-		}));
 		mock.method(ApiClient, "get", (endpoint: string) => {
 			if (endpoint === Endpoints.Song) {
 				return new Promise((r) => {
@@ -345,8 +351,10 @@ describe("action lifecycle leak regressions", () => {
 			return Promise.resolve({});
 		});
 
-		const togglePlay = new TogglePlay(mockWs as unknown as WsClient);
-		const toggleMute = new ToggleMute(mockWs as unknown as WsClient);
+		const store = new PlayerStateStore(mockWs as unknown as WsClient);
+		await store.initialize();
+		const togglePlay = new TogglePlay(store);
+		const toggleMute = new ToggleMute(store);
 
 		const tpKey = createMockEvent({ id: "race-tp", column: 0, row: 0 });
 		const tmKey = createMockEvent({ id: "race-tm", column: 1, row: 0 });
@@ -354,13 +362,15 @@ describe("action lifecycle leak regressions", () => {
 		const tpAppear = togglePlay.onWillAppear(tpKey.ev);
 		const tmAppear = toggleMute.onWillAppear(tmKey.ev);
 
-		// Disappear before promises resolve
+		// Allow initial synchronous title sync to yield into ensureSongState/ensureVolumeState
+		await Promise.resolve();
+
+		// Disappear before async state fetches resolve
 		togglePlay.onWillDisappear(tpKey.ev);
 		toggleMute.onWillDisappear(tmKey.ev);
+		tpKey.setTitleCalls.length = 0;
 
-		resolveSettings({ ...currentGlobalSettings, auth_ok: false });
-		// Wait a microtask so onWillAppear proceeds to ApiClient.get(Endpoints.Song)
-		await new Promise((r) => setTimeout(r, 0));
+		await streamDeck.settings.setGlobalSettings({ ...currentGlobalSettings, auth_ok: false });
 		resolveSong({ isPaused: false });
 		resolveVolume({ state: 50, isMuted: true });
 
@@ -374,10 +384,12 @@ describe("action lifecycle leak regressions", () => {
 	});
 
 	it("benchmark: 100 page-switch cycles across all four actions keep IPC calls O(active keys)", async () => {
-		const togglePlay = new TogglePlay(mockWs as unknown as WsClient);
-		const toggleMute = new ToggleMute(mockWs as unknown as WsClient);
-		const repeat = new Repeat(mockWs as unknown as WsClient);
-		const shuffle = new Shuffle(mockWs as unknown as WsClient);
+		const store = new PlayerStateStore(mockWs as unknown as WsClient);
+		await store.initialize();
+		const togglePlay = new TogglePlay(store);
+		const toggleMute = new ToggleMute(store);
+		const repeat = new Repeat(store);
+		const shuffle = new Shuffle(store);
 
 		const cycles = 100;
 		const startMs = performance.now();

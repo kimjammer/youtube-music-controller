@@ -1,4 +1,4 @@
-import streamDeck, {
+import {
 	action,
 	DidReceiveSettingsEvent,
 	KeyDownEvent,
@@ -9,8 +9,7 @@ import streamDeck, {
 import {ApiClient} from "../common/api-client";
 import {Endpoints} from "../common/endpoints";
 import {ArtworkCache, artworkCache as sharedArtworkCache} from "../common/artwork-cache";
-import {WsClient} from "../common/ws-client";
-import {DataTypes, PlayerInfoData, VideoChangedData} from "../common/api-types";
+import {PlayerStateChangeEvent, PlayerStateStore} from "../common/player-state-store";
 import {findInstance, findInstanceIndex} from "../common/utils";
 
 /**
@@ -26,11 +25,10 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 	private instances: Instance[] = [];
 	private readonly artworkCache: ArtworkCache;
 
-	constructor(wsClient: WsClient, artworkCache: ArtworkCache = sharedArtworkCache) {
+	constructor(private readonly store: PlayerStateStore, artworkCache: ArtworkCache = sharedArtworkCache) {
 		super();
 		this.artworkCache = artworkCache;
-		wsClient.subscribe(DataTypes.PlayerInfo, this.onPlayerInfo.bind(this));
-		wsClient.subscribe(DataTypes.VideoChanged, this.onVideoChanged.bind(this));
+		this.store.subscribe(this.onStateChange.bind(this));
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<SongInfoSettings>): Promise<void> {
@@ -47,6 +45,7 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 			pendingTitleUpdate: false,
 		};
 		this.instances.push(instance);
+		this.store.registerVisibleInstance(ev.action.id, ["song"]);
 
 		//Initialize missing or invalid settings to default values in a single IPC call
 		if (changed) {
@@ -57,22 +56,42 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 			return;
 		}
 
+		// Render cached song state immediately if available
+		const state = this.store.getState();
+		if (state.song) {
+			this.crrImageURL = state.song.imageSrc ?? "";
+			this.title = state.song.title;
+			this.artist = state.song.artist;
+			this.album = state.song.album ?? "";
+		}
+
 		await this.syncTitleAndScrolling(instance);
-		if (this.crrImageURL !== "" && this.instances.includes(instance)) {
-			await this.updateImage(ev);
+		if (this.instances.includes(instance)) {
+			if (this.crrImageURL !== "") {
+				await this.updateImage(ev);
+			} else if (state.song && ev.action.isKey()) {
+				await ev.action.setImage("imgs/plugin/category-icon");
+			}
 		}
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<SongInfoSettings>): void {
+		this.store.unregisterVisibleInstance(ev.action.id);
+
 		let instance = findInstance(this.instances, ev) as Instance;
 		let instanceIndex = findInstanceIndex(this.instances, ev);
 
-		if (!instance || instanceIndex == null) return;
+		if (instance && instanceIndex != null && instanceIndex >= 0) {
+			this.instances.splice(instanceIndex, 1);
+			this.clearScrollingInterval(instance);
+			return;
+		}
 
-		//Remove instance from list
-		this.instances.splice(instanceIndex, 1);
-
-		this.clearScrollingInterval(instance);
+		const fallback = this.instances.find((item) => item.ev.action.id === ev.action.id);
+		if (fallback) {
+			this.clearScrollingInterval(fallback);
+			this.instances = this.instances.filter((item) => item.ev.action.id !== ev.action.id);
+		}
 	}
 
 	override async onKeyDown(ev: KeyDownEvent<SongInfoSettings>): Promise<void> {
@@ -101,39 +120,26 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 		}
 	}
 
-	private async onPlayerInfo(data: PlayerInfoData): Promise<void> {
+	private async onStateChange(event: PlayerStateChangeEvent): Promise<void> {
+		if (event.reason !== "player-info" && event.reason !== "video-changed") {
+			return;
+		}
+
 		const prevTitle = this.title;
 		const prevArtist = this.artist;
 		const prevAlbum = this.album;
 
-		if (data.song) {
-			this.crrImageURL = data.song.imageSrc ?? "";
-			this.title = data.song.title;
-			this.artist = data.song.artist;
-			this.album = data.song.album ?? "";
+		if (event.state.song) {
+			this.crrImageURL = event.state.song.imageSrc ?? "";
+			this.title = event.state.song.title;
+			this.artist = event.state.song.artist;
+			this.album = event.state.song.album ?? "";
 		} else {
 			this.crrImageURL = "";
 			this.title = "";
 			this.artist = "";
 			this.album = "";
 		}
-		if (this.instances.length === 0) return;
-
-		const metadataChanged =
-			prevTitle !== this.title || prevArtist !== this.artist || prevAlbum !== this.album;
-
-		await this.updateAllInstances(metadataChanged);
-	}
-
-	private async onVideoChanged(data: VideoChangedData): Promise<void> {
-		const prevTitle = this.title;
-		const prevArtist = this.artist;
-		const prevAlbum = this.album;
-
-		this.crrImageURL = data.song.imageSrc ?? "";
-		this.title = data.song.title;
-		this.artist = data.song.artist;
-		this.album = data.song.album ?? "";
 		if (this.instances.length === 0) return;
 
 		const metadataChanged =
@@ -158,7 +164,6 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 			})
 		);
 	}
-
 	private normalizeScrollSpeed(value: unknown): number {
 		if (value === undefined || value === null || value === "" || typeof value === "boolean") {
 			return 5;
@@ -269,7 +274,6 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 		await this.updateTitle(instance.ev, true);
 		this.updateScrollingInterval(instance);
 	}
-
 	private async updateImage(ev: WillAppearEvent<SongInfoSettings> | DidReceiveSettingsEvent<SongInfoSettings>) {
 		if (!ev.action.isKey()) return;
 		const targetUrl = this.crrImageURL;

@@ -7,17 +7,8 @@ import {
 	WillDisappearEvent
 } from "@elgato/streamdeck";
 import { ArtworkCache, artworkCache as sharedArtworkCache } from "../common/artwork-cache";
-import { ApiClient } from "../common/api-client";
-import { Endpoints } from "../common/endpoints";
-import { WsClient } from "../common/ws-client";
-import {
-	DataTypes,
-	PlayerInfoData,
-	PlayerStateChangedData,
-	PositionChangedData,
-	SongInfo,
-	VideoChangedData
-} from "../common/api-types";
+import { SongInfo } from "../common/api-types";
+import { PlayerStateChangeEvent, PlayerStateStore } from "../common/player-state-store";
 import { SvgScroller } from "../common/svg-scroller";
 import { MarqueeScroller } from "../common/marquee-scroller";
 
@@ -56,7 +47,7 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 	private lastSentProgress: number | null = null;
 	private readonly artworkCache: ArtworkCache;
 
-	constructor(wsClient: WsClient, artworkCache: ArtworkCache = sharedArtworkCache) {
+	constructor(private readonly store: PlayerStateStore, artworkCache: ArtworkCache = sharedArtworkCache) {
 		super();
 		this.artworkCache = artworkCache;
 
@@ -64,10 +55,7 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 		this.titleScroller.setText("No Song Playing");
 		this.artistScroller.setText("YouTube Music");
 
-		wsClient.subscribe(DataTypes.PlayerInfo, this.onPlayerInfo.bind(this));
-		wsClient.subscribe(DataTypes.VideoChanged, this.onVideoChanged.bind(this));
-		wsClient.subscribe(DataTypes.PlayerStateChanged, this.onPlayerStateChanged.bind(this));
-		wsClient.subscribe(DataTypes.PositionChanged, this.onPositionChanged.bind(this));
+		this.store.subscribe(this.onStateChange.bind(this));
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<NeoSongInfoSettings>): Promise<void> {
@@ -84,14 +72,23 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 		await ev.action.setFeedbackLayout(targetLayout);
 
 		this.entries.push({ action: ev.action, settings, layout: targetLayout });
+		this.store.registerVisibleInstance(ev.action.id, ["song", "playback", "position"]);
 		this.lastSentProgress = null;
 		this.syncAnimationTimer();
 
+		const state = this.store.getState();
+		if (state.song && state.song.title) {
+			this.isPlaying = state.isPlaying ?? !state.song.isPaused;
+			await this.applySongData(state.song, state.position);
+			return;
+		}
+
 		try {
-			const songInfo: SongInfo = await ApiClient.get(Endpoints.Song);
+			const songInfo = await this.store.ensureSongState();
 			if (songInfo && songInfo.title) {
-				this.isPlaying = !songInfo.isPaused;
-				await this.applySongData(songInfo, songInfo.elapsedSeconds ?? 0);
+				const latest = this.store.getState();
+				this.isPlaying = latest.isPlaying ?? !songInfo.isPaused;
+				await this.applySongData(songInfo, latest.position);
 			} else {
 				await this.hydrateArtwork(this.crrImageURL);
 				await this.updateAllInstances();
@@ -126,6 +123,7 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<NeoSongInfoSettings>): void {
+		this.store.unregisterVisibleInstance(ev.action.id);
 		this.entries = this.entries.filter((e) => e.action.id !== ev.action.id);
 		if (this.entries.length === 0) {
 			this.lastSentProgress = null;
@@ -213,61 +211,47 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 		}
 	}
 
-	private async onPlayerInfo(data: PlayerInfoData): Promise<void> {
-		this.isPlaying = data.isPlaying ?? false;
-		if (data.song) {
-			await this.applySongData(data.song, data.position ?? 0);
-		} else {
-			this.svgScroller.setTexts("No Song Playing", "YouTube Music");
-			this.titleScroller.setText("No Song Playing");
-			this.artistScroller.setText("YouTube Music");
-			this.artwork = DEFAULT_ARTWORK;
-			this.crrImageURL = "";
-			this.loadedArtworkURL = "";
-			this.songDuration = 0;
-			this.position = 0;
-			this.isPlaying = false;
-			await this.updateAllInstances();
-			this.syncAnimationTimer();
-		}
-	}
-
-	private async onPlayerStateChanged(data: PlayerStateChangedData): Promise<void> {
-		this.isPlaying = data.isPlaying ?? false;
-		if (data.position !== undefined) {
-			this.position = data.position;
-		}
-		this.syncAnimationTimer();
-		this.updateProgressOnly();
-	}
-
-	private async onVideoChanged(data: VideoChangedData): Promise<void> {
-		if (data.song) {
-			if (data.song.isPaused === false) {
-				this.isPlaying = true;
-			} else if (data.song.isPaused === true) {
-				if (this.entries.length === 0) {
-					this.isPlaying = false;
-				} else {
-					try {
-						const song: SongInfo = await ApiClient.get(Endpoints.Song);
-						this.isPlaying = !song.isPaused;
-					} catch {
-						this.isPlaying = true;
-					}
-				}
+	private async onStateChange(event: PlayerStateChangeEvent): Promise<void> {
+		if (event.reason === "player-info") {
+			this.isPlaying = event.state.isPlaying ?? false;
+			if (event.state.song) {
+				await this.applySongData(event.state.song, event.state.position);
 			} else {
-				this.isPlaying = true;
+				this.svgScroller.setTexts("No Song Playing", "YouTube Music");
+				this.titleScroller.setText("No Song Playing");
+				this.artistScroller.setText("YouTube Music");
+				this.artwork = DEFAULT_ARTWORK;
+				this.crrImageURL = "";
+				this.loadedArtworkURL = "";
+				this.songDuration = 0;
+				this.position = 0;
+				this.isPlaying = false;
+				await this.updateAllInstances();
+				this.syncAnimationTimer();
 			}
-			await this.applySongData(data.song, data.position ?? 0);
+			return;
 		}
-	}
 
-	private async onPositionChanged(data: PositionChangedData): Promise<void> {
-		if (data.position !== undefined) {
-			this.position = data.position;
+		if (event.reason === "video-changed") {
+			if (event.state.song) {
+				this.isPlaying = event.state.isPlaying ?? true;
+				await this.applySongData(event.state.song, event.state.position);
+			}
+			return;
+		}
+
+		if (event.reason === "player-state-changed") {
+			this.isPlaying = event.state.isPlaying ?? false;
+			this.position = event.state.position;
 			this.syncAnimationTimer();
-			this.updateProgressOnly();
+			await this.updateProgressOnly();
+			return;
+		}
+
+		if (event.reason === "position-changed") {
+			this.position = event.state.position;
+			this.syncAnimationTimer();
+			await this.updateProgressOnly();
 		}
 	}
 

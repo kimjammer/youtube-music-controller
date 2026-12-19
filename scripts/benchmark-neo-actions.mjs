@@ -12,6 +12,7 @@ const bundle = await rollup({
 	input: {
 		info: "src/actions/neo-song-info.ts",
 		time: "src/actions/neo-song-time.ts",
+		store: "src/common/player-state-store.ts",
 		api: "src/common/api-client.ts",
 		types: "src/common/api-types.ts",
 		svg: "src/common/svg-scroller.ts"
@@ -32,6 +33,7 @@ await bundle.close();
 
 const { NeoSongInfo } = await import(pathToFileURL(path.join(outDir, "info.js")).href);
 const { NeoSongTime } = await import(pathToFileURL(path.join(outDir, "time.js")).href);
+const { PlayerStateStore } = await import(pathToFileURL(path.join(outDir, "store.js")).href);
 const { ApiClient } = await import(pathToFileURL(path.join(outDir, "api.js")).href);
 const { DataTypes, MediaType } = await import(pathToFileURL(path.join(outDir, "types.js")).href);
 const { SvgScroller } = await import(pathToFileURL(path.join(outDir, "svg.js")).href);
@@ -158,7 +160,8 @@ try {
 	ApiClient.get = async () => ({ ...song, isPaused: true, elapsedSeconds: 0 });
 	{
 		const ws = new FakeWsClient();
-		const info = new NeoSongInfo(ws);
+		const store = new PlayerStateStore(ws);
+		const info = new NeoSongInfo(store);
 		const a1 = createFakeAction("info-idle");
 		await info.onWillAppear({ action: a1, payload: { settings: { scrollerType: "smooth", scrollSpeed: 5 } } });
 		clock.wakeups = 0;
@@ -168,7 +171,8 @@ try {
 	}
 	{
 		const ws = new FakeWsClient();
-		const time = new NeoSongTime(ws);
+		const store = new PlayerStateStore(ws);
+		const time = new NeoSongTime(store);
 		const a1 = createFakeAction("time-idle");
 		await time.onWillAppear({ action: a1, payload: { settings: { scrollerType: "smooth", scrollSpeed: 5 } } });
 		clock.wakeups = 0;
@@ -181,8 +185,9 @@ try {
 	ApiClient.get = async () => ({ ...song, isPaused: false, elapsedSeconds: 0, songDuration: 210 });
 	{
 		const ws = new FakeWsClient();
-		const info = new NeoSongInfo(ws);
-		const time = new NeoSongTime(ws);
+		const store = new PlayerStateStore(ws);
+		const info = new NeoSongInfo(store);
+		const time = new NeoSongTime(store);
 		const infoAction = createFakeAction("info-210");
 		const timeAction = createFakeAction("time-210");
 
@@ -215,7 +220,8 @@ try {
 	ApiClient.get = async () => ({ ...song, isPaused: true, elapsedSeconds: 0 });
 	{
 		const wsInfo = new FakeWsClient();
-		const info = new NeoSongInfo(wsInfo);
+		const storeInfo = new PlayerStateStore(wsInfo);
+		const info = new NeoSongInfo(storeInfo);
 		const entries = [1, 2, 3].map((i) => createFakeAction(`info-3-${i}`));
 		for (const e of entries) {
 			await info.onWillAppear({ action: e, payload: { settings: { scrollerType: "smooth", scrollSpeed: 5 } } });
@@ -227,7 +233,8 @@ try {
 	}
 	{
 		const wsTime = new FakeWsClient();
-		const time = new NeoSongTime(wsTime);
+		const storeTime = new PlayerStateStore(wsTime);
+		const time = new NeoSongTime(storeTime);
 		const entries = [1, 2, 3].map((i) => createFakeAction(`time-3-${i}`));
 		for (const e of entries) {
 			await time.onWillAppear({ action: e, payload: { settings: { scrollerType: "smooth", scrollSpeed: 5 } } });

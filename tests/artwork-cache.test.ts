@@ -7,6 +7,7 @@ import { Jimp } from "../src/common/jimp";
 import { ArtworkCache } from "../src/common/artwork-cache";
 import { DataTypes, MediaType, PlayerInfoData, SongInfo as SongInfoPayload, VideoChangedData } from "../src/common/api-types";
 import { ApiClient } from "../src/common/api-client";
+import { PlayerStateStore } from "../src/common/player-state-store";
 import { SongInfo } from "../src/actions/song-info";
 import { NeoSongInfo } from "../src/actions/neo-song-info";
 import { NeoSongTime } from "../src/actions/neo-song-time";
@@ -230,6 +231,7 @@ describe("ArtworkCache and action active-instance guards", () => {
 
 		try {
 			const ws = new FakeWsClient();
+			const store = new PlayerStateStore(ws as any);
 			const cache = new ArtworkCache({
 				readImage: async (url) => {
 					readCalls++;
@@ -237,9 +239,9 @@ describe("ArtworkCache and action active-instance guards", () => {
 				},
 			});
 
-			new SongInfo(ws as any, cache);
-			new NeoSongInfo(ws as any, cache);
-			new NeoSongTime(ws as any, cache);
+			new SongInfo(store, cache);
+			new NeoSongInfo(store, cache);
+			new NeoSongTime(store, cache);
 
 			const playerInfo: PlayerInfoData = {
 				song: makeSong(`${server.baseUrl}/inactive-1.png`),
@@ -274,6 +276,7 @@ describe("ArtworkCache and action active-instance guards", () => {
 		ApiClient.get = (async () => null) as any;
 
 		const ws = new FakeWsClient();
+		const store = new PlayerStateStore(ws as any);
 		const cache = new ArtworkCache({
 			readImage: async (url) => {
 				readCalls++;
@@ -281,9 +284,9 @@ describe("ArtworkCache and action active-instance guards", () => {
 			},
 		});
 
-		const songInfo = new SongInfo(ws as any, cache);
-		const neoSongInfo = new NeoSongInfo(ws as any, cache);
-		const neoSongTime = new NeoSongTime(ws as any, cache);
+		const songInfo = new SongInfo(store, cache);
+		const neoSongInfo = new NeoSongInfo(store, cache);
+		const neoSongTime = new NeoSongTime(store, cache);
 
 		const grid = [
 			makeSongInfoEvent({ id: "k1", column: 0, row: 0, quadrant: "tl", gapComp: true }),
@@ -334,6 +337,7 @@ describe("ArtworkCache and action active-instance guards", () => {
 		let readCalls = 0;
 
 		const ws = new FakeWsClient();
+		const store = new PlayerStateStore(ws as any);
 		const cache = new ArtworkCache({
 			readImage: async (url) => {
 				readCalls++;
@@ -341,7 +345,7 @@ describe("ArtworkCache and action active-instance guards", () => {
 			},
 		});
 
-		const songInfo = new SongInfo(ws as any, cache);
+		const songInfo = new SongInfo(store, cache);
 		const key = makeSongInfoEvent({ id: "k1", column: 0, row: 0, quadrant: "tl", gapComp: true });
 
 		try {
@@ -386,6 +390,7 @@ describe("ArtworkCache and action active-instance guards", () => {
 		const origApiGet = ApiClient.get;
 
 		const ws = new FakeWsClient();
+		const store = new PlayerStateStore(ws as any);
 		const cache = new ArtworkCache({
 			readImage: async (url) => {
 				readCalls++;
@@ -393,9 +398,9 @@ describe("ArtworkCache and action active-instance guards", () => {
 			},
 		});
 
-		const songInfo = new SongInfo(ws as any, cache);
-		const neoSongInfo = new NeoSongInfo(ws as any, cache);
-		const neoSongTime = new NeoSongTime(ws as any, cache);
+		const songInfo = new SongInfo(store, cache);
+		const neoSongInfo = new NeoSongInfo(store, cache);
+		const neoSongTime = new NeoSongTime(store, cache);
 
 		const key = makeSongInfoEvent({ id: "k1", column: 0, row: 0, quadrant: "full", gapComp: true });
 		const neoInfoEv = makeNeoEvent("neo-info-1");

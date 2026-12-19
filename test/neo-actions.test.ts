@@ -4,6 +4,7 @@ import { NeoSongInfo, NeoSongInfoSettings } from "../src/actions/neo-song-info";
 import { NeoSongTime, NeoSongTimeSettings } from "../src/actions/neo-song-time";
 import { ApiClient } from "../src/common/api-client";
 import { DataTypes, MediaType, SongInfo } from "../src/common/api-types";
+import { PlayerStateStore } from "../src/common/player-state-store";
 import { SvgScroller } from "../src/common/svg-scroller";
 
 type Subscriber = (data: any) => void | Promise<void>;
@@ -119,7 +120,8 @@ test("NeoSongInfo: zero timer wakeups while paused with short static text", asyn
 
 	try {
 		const ws = new FakeWsClient();
-		const action = new NeoSongInfo(ws as any);
+		const store = new PlayerStateStore(ws as any);
+		const action = new NeoSongInfo(store);
 		const entry = createMockAction<NeoSongInfoSettings>("info-1");
 
 		await action.onWillAppear({
@@ -151,7 +153,8 @@ test("NeoSongTime: zero timer wakeups while paused with short static text", asyn
 
 	try {
 		const ws = new FakeWsClient();
-		const action = new NeoSongTime(ws as any);
+		const store = new PlayerStateStore(ws as any);
+		const action = new NeoSongTime(store);
 		const entry = createMockAction<NeoSongTimeSettings>("time-1");
 
 		await action.onWillAppear({
@@ -183,8 +186,9 @@ test("NeoSongInfo & NeoSongTime: 1000ms cadence while playing static text, stops
 
 	try {
 		const ws = new FakeWsClient();
-		const info = new NeoSongInfo(ws as any);
-		const time = new NeoSongTime(ws as any);
+		const store = new PlayerStateStore(ws as any);
+		const info = new NeoSongInfo(store);
+		const time = new NeoSongTime(store);
 		const infoEntry = createMockAction<NeoSongInfoSettings>("info-play");
 		const timeEntry = createMockAction<NeoSongTimeSettings>("time-play");
 
@@ -240,7 +244,8 @@ test("NeoSongInfo: 100ms cadence when scrolling is active and downgrades when sc
 
 	try {
 		const ws = new FakeWsClient();
-		const info = new NeoSongInfo(ws as any);
+		const store = new PlayerStateStore(ws as any);
+		const info = new NeoSongInfo(store);
 		const smoothEntry = createMockAction<NeoSongInfoSettings>("smooth-1");
 		const marqueeEntry = createMockAction<NeoSongInfoSettings>("marquee-1");
 
@@ -287,8 +292,9 @@ test("NeoSongInfo & NeoSongTime: deduplicates setFeedback across overlapping tim
 
 	try {
 		const ws = new FakeWsClient();
-		const info = new NeoSongInfo(ws as any);
-		const time = new NeoSongTime(ws as any);
+		const store = new PlayerStateStore(ws as any);
+		const info = new NeoSongInfo(store);
+		const time = new NeoSongTime(store);
 		const infoEntry = createMockAction<NeoSongInfoSettings>("info-dedupe");
 		const timeEntry = createMockAction<NeoSongTimeSettings>("time-dedupe");
 
@@ -356,8 +362,9 @@ test("NeoSongInfo & NeoSongTime: updateAllInstances calls renderDataUri once acr
 
 	try {
 		const ws = new FakeWsClient();
-		const info = new NeoSongInfo(ws as any);
-		const time = new NeoSongTime(ws as any);
+		const store = new PlayerStateStore(ws as any);
+		const info = new NeoSongInfo(store);
+		const time = new NeoSongTime(store);
 
 		const infoEntries = [1, 2, 3].map((i) => createMockAction<NeoSongInfoSettings>(`info-svg-${i}`));
 		const timeEntries = [1, 2, 3].map((i) => createMockAction<NeoSongTimeSettings>(`time-svg-${i}`));
@@ -412,7 +419,8 @@ test("NeoSongTime: onPlayerStateChanged updates state/time, syncs timer, and ded
 
 	try {
 		const ws = new FakeWsClient();
-		const time = new NeoSongTime(ws as any);
+		const store = new PlayerStateStore(ws as any);
+		const time = new NeoSongTime(store);
 		const entry = createMockAction<NeoSongTimeSettings>("time-state");
 
 		await time.onWillAppear({

@@ -1,14 +1,8 @@
 import {action, KeyDownEvent, SingletonAction, WillAppearEvent, WillDisappearEvent} from "@elgato/streamdeck";
 import {ApiClient} from "../common/api-client";
 import {Endpoints} from "../common/endpoints";
-import {WsClient} from "../common/ws-client";
-import {DataTypes, PlayerInfoData, VolumeChangedData} from "../common/api-types";
+import {PlayerStateChangeEvent, PlayerStateStore} from "../common/player-state-store";
 import {findInstanceIndex} from "../common/utils";
-
-type VolumeResponse = {
-	state: number,
-	isMuted: boolean
-}
 
 /**
  * Toggles mute
@@ -17,10 +11,9 @@ type VolumeResponse = {
 export class ToggleMute extends SingletonAction<ToggleMuteSettings> {
 	private instances: Instance[] = [];
 
-	constructor(wsClient: WsClient) {
+	constructor(private readonly store: PlayerStateStore) {
 		super();
-		wsClient.subscribe(DataTypes.PlayerInfo, this.onPlayerInfo.bind(this));
-		wsClient.subscribe(DataTypes.VolumeChanged, this.onVolumeChanged.bind(this));
+		this.store.subscribe(this.onStateChange.bind(this));
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<ToggleMuteSettings>): Promise<void> {
@@ -34,13 +27,27 @@ export class ToggleMute extends SingletonAction<ToggleMuteSettings> {
 		} else {
 			this.instances.push(instance);
 		}
+		this.store.registerVisibleInstance(ev.action.id, ["volume"]);
 
-		let volumeStatus: VolumeResponse = await ApiClient.get(Endpoints.Volume);
-		if (!this.instances.includes(instance)) return;
-		await this.updateImage(volumeStatus.isMuted);
+		const state = this.store.getState();
+		if (state.muted !== null) {
+			await this.updateImage(state.muted);
+			return;
+		}
+
+		try {
+			const volumeStatus = await this.store.ensureVolumeState();
+			if (!this.instances.includes(instance)) return;
+			if (volumeStatus) {
+				await this.updateImage(volumeStatus.isMuted);
+			}
+		} catch {
+			// Ignore transient fetch failures on appear
+		}
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<ToggleMuteSettings>): void {
+		this.store.unregisterVisibleInstance(ev.action.id);
 		const instanceIndex = findInstanceIndex(this.instances, ev);
 		if (instanceIndex == null || instanceIndex < 0) return;
 
@@ -56,12 +63,12 @@ export class ToggleMute extends SingletonAction<ToggleMuteSettings> {
 		}
 	}
 
-	private async onPlayerInfo(data: PlayerInfoData): Promise<void> {
-		await this.updateImage(data.muted);
-	}
-
-	private async onVolumeChanged(data: VolumeChangedData): Promise<void> {
-		await this.updateImage(data.muted);
+	private async onStateChange(event: PlayerStateChangeEvent): Promise<void> {
+		if (event.reason === "player-info" || event.reason === "volume-changed") {
+			if (event.state.muted !== null) {
+				await this.updateImage(event.state.muted);
+			}
+		}
 	}
 
 	private async updateImage(state: boolean) {
