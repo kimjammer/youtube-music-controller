@@ -1,7 +1,7 @@
 {
     "scripts": {
         "build": "rollup -c",
-        "test": "rollup tests/artwork-cache.test.ts --file .test-dist/artwork-cache.test.mjs --format es --plugin \"@rollup/plugin-typescript={tsconfig:'tsconfig.test.json'}\" --external @elgato/streamdeck --external jimp --external ws --external node:assert/strict --external node:fs --external node:http --external node:path --external node:test && node --test .test-dist/artwork-cache.test.mjs",
+        "test": "rollup tests/artwork-cache.test.ts --file .test-dist/artwork-cache.test.mjs --format es --plugin \"@rollup/plugin-typescript={tsconfig:'tsconfig.test.json'}\" --external @elgato/streamdeck --external jimp --external ws --external node:assert/strict --external node:fs --external node:http --external node:path --external node:test && node --test tests/*.test.mjs .test-dist/artwork-cache.test.mjs",
         "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.kimjammer.youtube-music-controller\""
     },
     "type": "module",
