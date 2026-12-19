@@ -1,6 +1,7 @@
 {
     "scripts": {
         "build": "rollup -c",
+        "test": "node tests/run-tests.mjs",
         "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.kimjammer.youtube-music-controller\""
     },
     "type": "module",
