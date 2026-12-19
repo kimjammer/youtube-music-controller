@@ -1,7 +1,7 @@
 {
     "scripts": {
         "build": "rollup -c",
-        "test": "rollup tests/artwork-cache.test.ts --file .test-dist/artwork-cache.test.mjs --format es --plugin \"@rollup/plugin-typescript={tsconfig:'tsconfig.test.json'}\" --external @elgato/streamdeck --external @jimp/core --external @jimp/js-jpeg --external @jimp/js-png --external @jimp/plugin-crop --external @jimp/plugin-resize --external ws --external node:assert/strict --external node:fs --external node:http --external node:path --external node:test && node --test tests/jimp.test.ts tests/*.test.mjs .test-dist/artwork-cache.test.mjs",
+        "test": "rollup tests/artwork-cache.test.ts --file .test-dist/artwork-cache.test.mjs --format es --plugin \"@rollup/plugin-typescript={tsconfig:'tsconfig.test.json'}\" --external @elgato/streamdeck --external @jimp/core --external @jimp/js-jpeg --external @jimp/js-png --external @jimp/plugin-crop --external @jimp/plugin-resize --external ws --external node:assert/strict --external node:fs --external node:http --external node:path --external node:test && node --test tests/jimp.test.ts tests/*.test.mjs .test-dist/artwork-cache.test.mjs && node tests/run-tests.mjs",
         "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.kimjammer.youtube-music-controller\""
     },
     "type": "module",
