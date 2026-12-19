@@ -62,8 +62,10 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 	private position: number = 0;
 	private isPlaying: boolean = false;
 	private animationTimer: NodeJS.Timeout | null = null;
+	private animationTimerInterval: number | null = null;
 	private tickCounter: number = 0;
 	private isUpdatingText: boolean = false;
+	private lastSentTime: string | null = null;
 	private readonly artworkCache: ArtworkCache;
 
 	constructor(wsClient: WsClient, artworkCache: ArtworkCache = sharedArtworkCache) {
@@ -94,7 +96,8 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 		await ev.action.setFeedbackLayout(targetLayout);
 
 		this.entries.push({ action: ev.action, settings, layout: targetLayout });
-		this.ensureAnimationTimer();
+		this.lastSentTime = null;
+		this.syncAnimationTimer();
 
 		try {
 			const songInfo: SongInfo = await ApiClient.get(Endpoints.Song);
@@ -104,10 +107,12 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 			} else {
 				await this.hydrateArtwork(this.crrImageURL);
 				await this.updateAllInstances();
+				this.syncAnimationTimer();
 			}
 		} catch {
 			await this.hydrateArtwork(this.crrImageURL);
 			await this.updateAllInstances();
+			this.syncAnimationTimer();
 		}
 	}
 
@@ -127,20 +132,51 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 			await entry.action.setFeedbackLayout(targetLayout);
 		}
 
+		this.lastSentTime = null;
 		await this.updateEntryFeedback(entry);
+		this.syncAnimationTimer();
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<NeoSongTimeSettings>): void {
 		this.entries = this.entries.filter((e) => e.action.id !== ev.action.id);
-		if (this.entries.length === 0 && this.animationTimer) {
+		if (this.entries.length === 0) {
+			this.lastSentTime = null;
+		}
+		this.syncAnimationTimer();
+	}
+
+	private syncAnimationTimer(): void {
+		let desiredInterval: number | null = null;
+
+		if (this.entries.length > 0) {
+			const anySvg = this.entries.some((e) => e.settings.scrollerType !== "marquee");
+			const anyMarquee = this.entries.some((e) => e.settings.scrollerType === "marquee");
+			const needsScrolling =
+				(anySvg && this.svgScroller.isScrollingActive) ||
+				(anyMarquee && (this.titleScroller.needsScroll() || this.artistScroller.needsScroll()));
+			const needsTimeTick =
+				this.isPlaying && this.songDuration > 0 && this.position < this.songDuration;
+
+			if (needsScrolling) {
+				desiredInterval = 100;
+			} else if (needsTimeTick) {
+				desiredInterval = 1000;
+			}
+		}
+
+		if (desiredInterval === this.animationTimerInterval) {
+			return;
+		}
+
+		if (this.animationTimer) {
 			clearInterval(this.animationTimer);
 			this.animationTimer = null;
 		}
-	}
+		this.animationTimerInterval = desiredInterval;
+		this.tickCounter = 0;
 
-	private ensureAnimationTimer(): void {
-		if (!this.animationTimer) {
-			// Master ticker at 100ms (10 FPS / 10 Hz)
+		if (desiredInterval === 100) {
+			// Master ticker at 100ms (10 FPS / 10 Hz) when scrolling is active
 			this.animationTimer = setInterval(() => {
 				this.tickCounter++;
 
@@ -175,6 +211,17 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 					}
 				}
 			}, 100);
+		} else if (desiredInterval === 1000) {
+			// 1-second ticker when only elapsed time is advancing
+			this.animationTimer = setInterval(() => {
+				if (this.isPlaying && this.songDuration > 0 && this.position < this.songDuration) {
+					this.position += 1;
+					this.updateTimeOnly();
+				}
+				if (!this.isPlaying || this.songDuration <= 0 || this.position >= this.songDuration) {
+					this.syncAnimationTimer();
+				}
+			}, 1000);
 		}
 	}
 
@@ -192,9 +239,8 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 			this.songDuration = 0;
 			this.position = 0;
 			this.isPlaying = false;
-			if (this.entries.length > 0) {
-				await this.updateAllInstances();
-			}
+			await this.updateAllInstances();
+			this.syncAnimationTimer();
 		}
 	}
 
@@ -203,6 +249,7 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 		if (data.position !== undefined) {
 			this.position = data.position;
 		}
+		this.syncAnimationTimer();
 		this.updateStateAndTime();
 	}
 
@@ -231,6 +278,7 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 	private async onPositionChanged(data: PositionChangedData): Promise<void> {
 		if (data.position !== undefined) {
 			this.position = data.position;
+			this.syncAnimationTimer();
 			this.updateTimeOnly();
 		}
 	}
@@ -283,6 +331,7 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 
 		await this.hydrateArtwork(imgUrl);
 		await this.updateAllInstances();
+		this.syncAnimationTimer();
 	}
 
 	private getStateFeedback(): { value: string; color: string } {
@@ -327,7 +376,12 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 	}
 
 	private async updateTimeOnly(): Promise<void> {
+		if (this.entries.length === 0) return;
 		const timeStr = this.getTimeString();
+		if (timeStr === this.lastSentTime) {
+			return;
+		}
+		this.lastSentTime = timeStr;
 		for (const entry of this.entries) {
 			try {
 				await entry.action.setFeedback({
@@ -342,6 +396,10 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 	}
 
 	private async updateStateAndTime(): Promise<void> {
+		if (this.entries.length === 0) {
+			this.lastSentTime = null;
+			return;
+		}
 		const state = this.getStateFeedback();
 		const timeStr = this.getTimeString();
 		for (const entry of this.entries) {
@@ -359,9 +417,10 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 				// Ignore transient errors
 			}
 		}
+		this.lastSentTime = timeStr;
 	}
 
-	private async updateEntryFeedback(entry: ActionEntry): Promise<void> {
+	private async updateEntryFeedback(entry: ActionEntry, svgUri?: string): Promise<void> {
 		const state = this.getStateFeedback();
 		const timeStr = this.getTimeString();
 
@@ -381,7 +440,7 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 		} else {
 			await entry.action.setFeedback({
 				artwork: this.artwork,
-				text_canvas: this.svgScroller.renderDataUri(),
+				text_canvas: svgUri ?? this.svgScroller.renderDataUri(),
 				state: {
 					value: state.value,
 					color: state.color
@@ -394,13 +453,22 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 	}
 
 	private async updateAllInstances(): Promise<void> {
+		if (this.entries.length === 0) {
+			this.lastSentTime = null;
+			return;
+		}
+		let svgUri: string | undefined;
 		for (const entry of this.entries) {
 			try {
-				await this.updateEntryFeedback(entry);
+				if (entry.settings.scrollerType !== "marquee" && svgUri === undefined) {
+					svgUri = this.svgScroller.renderDataUri();
+				}
+				await this.updateEntryFeedback(entry, svgUri);
 			} catch {
 				// Ignore transient errors
 			}
 		}
+		this.lastSentTime = this.getTimeString();
 	}
 }
 
