@@ -1,9 +1,7 @@
-import {action, KeyDownEvent, SingletonAction, WillAppearEvent, streamDeck, WillDisappearEvent} from "@elgato/streamdeck";
+import {action, KeyDownEvent, SingletonAction, WillAppearEvent, WillDisappearEvent} from "@elgato/streamdeck";
 import {ApiClient} from "../common/api-client";
 import {Endpoints} from "../common/endpoints";
-import {GlobalSettings} from "../common/types";
-import {WsClient} from "../common/ws-client";
-import {DataTypes, PlayerInfoData, PlayerStateChangedData, SongInfo, VideoChangedData} from "../common/api-types";
+import {PlayerStateChangeEvent, PlayerStateStore} from "../common/player-state-store";
 import {findInstance, findInstanceIndex} from "../common/utils";
 
 
@@ -14,71 +12,55 @@ import {findInstance, findInstanceIndex} from "../common/utils";
 export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 	private instances: Instance[] = [];
 
-	constructor(wsClient: WsClient) {
+	constructor(private readonly store: PlayerStateStore) {
 		super();
-		wsClient.subscribe(DataTypes.PlayerInfo, this.onPlayerInfo.bind(this));
-		wsClient.subscribe(DataTypes.PlayerStateChanged, this.onPlayerStateChanged.bind(this));
-		wsClient.subscribe(DataTypes.VideoChanged, this.onVideoChanged.bind(this));
+		this.store.subscribe(this.onStateChange.bind(this));
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<TogglePlaySettings>): Promise<void> {
 		//Add current instance to list
 		let instance: Instance = {
 			ev: ev,
-		}
+		};
 		this.instances.push(instance);
+		this.store.registerVisibleInstance(ev.action.id, ["playback", "settings"]);
 
-		//Check the settings
-		let settings: GlobalSettings = await streamDeck.settings.getGlobalSettings<GlobalSettings>();
-
-		//Set Defaults if not set
-		let settingsChanged = false;
-		if (!settings.host) {
-			settings.host = "127.0.0.1";
-			settingsChanged = true;
-		}
-		if (!settings.port) {
-			settings.port = 26538;
-			settingsChanged = true;
-		}
-		if (!settings.auth_token) {
-			settings.auth_token = "";
-			settingsChanged = true;
-		}
-		if (!settings.auth_ok) {
-			settings.auth_ok = false;
-			settingsChanged = true;
-			if (ev.action.isKey()) {
-				await ev.action.setTitle("Please\nAuthorize")
+		const state = this.store.getState();
+		if (ev.action.isKey()) {
+			if (!state.settings.auth_ok) {
+				await ev.action.setTitle("Please\nAuthorize");
+			} else {
+				await ev.action.setTitle("");
 			}
 		}
-		if (settingsChanged) {
-			await streamDeck.settings.setGlobalSettings(settings);
+
+		if (state.isPlaying !== null) {
+			await this.updateImage(state.isPlaying);
+			return;
 		}
 
-		//Listen for changes to global settings (specifically auth_ok)
-		streamDeck.settings.onDidReceiveGlobalSettings<GlobalSettings>(async (event) => {
-			if (ev.action.isKey()) {
-				if (!event.settings.auth_ok) {
-					await ev.action.setTitle("Please\nAuthorize")
-				} else {
-					await ev.action.setTitle("");
-				}
+		try {
+			const songInfo = await this.store.ensureSongState();
+			if (songInfo) {
+				await this.updateImage(!songInfo.isPaused);
 			}
-		})
-
-		let songInfo: SongInfo = await ApiClient.get(Endpoints.Song);
-		await this.updateImage(!songInfo.isPaused);
+		} catch {
+			// Ignore transient fetch failures on appear
+		}
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<TogglePlaySettings>): void {
+		this.store.unregisterVisibleInstance(ev.action.id);
+
 		let instance = findInstance(this.instances, ev) as Instance;
 		let instanceIndex = findInstanceIndex(this.instances, ev);
 
-		if (!instance || instanceIndex == null) return;
+		if (instance && instanceIndex != null && instanceIndex >= 0) {
+			this.instances.splice(instanceIndex, 1);
+			return;
+		}
 
-		//Remove instance from list
-		this.instances.splice(instanceIndex, 1);
+		this.instances = this.instances.filter((item) => item.ev.action.id !== ev.action.id);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent<TogglePlaySettings>): Promise<void> {
@@ -90,27 +72,27 @@ export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 		}
 	}
 
-	private async onPlayerInfo(data: PlayerInfoData): Promise<void> {
-		await this.updateImage(data.isPlaying);
-	}
-
-	private async onPlayerStateChanged(data: PlayerStateChangedData): Promise<void> {
-		await this.updateImage(data.isPlaying);
-	}
-
-	private async onVideoChanged(data: VideoChangedData): Promise<void> {
-		if (!data.song) return;
-
-		if (data.song.isPaused === false) {
-			await this.updateImage(true);
+	private async onStateChange(event: PlayerStateChangeEvent): Promise<void> {
+		if (event.reason === "settings") {
+			for (let instance of this.instances) {
+				if (!instance.ev.action.isKey()) continue;
+				if (!event.state.settings.auth_ok) {
+					await instance.ev.action.setTitle("Please\nAuthorize");
+				} else {
+					await instance.ev.action.setTitle("");
+				}
+			}
 			return;
 		}
 
-		try {
-			const song: SongInfo = await ApiClient.get(Endpoints.Song);
-			await this.updateImage(!song.isPaused);
-		} catch {
-			await this.updateImage(true);
+		if (
+			event.reason === "player-info" ||
+			event.reason === "player-state-changed" ||
+			event.reason === "video-changed"
+		) {
+			if (event.state.isPlaying !== null) {
+				await this.updateImage(event.state.isPlaying);
+			}
 		}
 	}
 

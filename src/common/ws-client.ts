@@ -27,8 +27,13 @@ export class WsClient {
 	volumeChangedSubscribers: {(data: any): void;} [] = []
 	repeatChangedSubscribers: {(data: any): void;} [] = []
 	shuffleChangedSubscribers: {(data: any): void;} [] = []
+	connectionStateSubscribers: {(connected: boolean): void;} [] = []
+	private settingsProvider: (() => GlobalSettings | Promise<GlobalSettings>) | null = null;
 
-	constructor() {
+	constructor(settingsProvider?: () => GlobalSettings | Promise<GlobalSettings>) {
+		if (settingsProvider) {
+			this.settingsProvider = settingsProvider;
+		}
 		//Start trying to connect
 		if (!this.connectivityChecker) {
 			this.connectivityChecker = setInterval(async () => {
@@ -37,13 +42,27 @@ export class WsClient {
 		}
 	}
 
+	public setSettingsProvider(provider: (() => GlobalSettings | Promise<GlobalSettings>) | null): void {
+		this.settingsProvider = provider;
+	}
+
+	public onConnectionChange(callback: (connected: boolean) => void): void {
+		this.connectionStateSubscribers.push(callback);
+	}
+
+	public offConnectionChange(callback: (connected: boolean) => void): void {
+		this.connectionStateSubscribers = this.connectionStateSubscribers.filter(sub => sub !== callback);
+	}
+
 	public async connect(): Promise<void> {
 		if (this.connected) {
 			streamDeck.logger.debug("WebSocket already connected");
 			return;
 		}
 		this.connected = true;
-		let settings: GlobalSettings = await streamDeck.settings.getGlobalSettings<GlobalSettings>();
+		let settings: GlobalSettings = this.settingsProvider
+			? await this.settingsProvider()
+			: await streamDeck.settings.getGlobalSettings<GlobalSettings>();
 		this.prevHost = settings.host;
 		this.prevPort = settings.port;
 
@@ -60,12 +79,14 @@ export class WsClient {
 				clearInterval(this.connectivityChecker);
 				this.connectivityChecker = null;
 			}
+			this.connectionStateSubscribers.forEach(sub => sub(true));
 		});
 
 		this.socket.on('close', (code, reason) => {
 			streamDeck.logger.debug("Ws closed", code, reason);
 			this.socket = null;
 			this.connected = false;
+			this.connectionStateSubscribers.forEach(sub => sub(false));
 			if (!this.connectivityChecker) {
 				this.connectivityChecker = setInterval(async () => {
 					await this.connect();

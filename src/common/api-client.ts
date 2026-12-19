@@ -1,11 +1,37 @@
 import streamDeck from "@elgato/streamdeck";
 import {GlobalSettings} from "./types";
 
+export interface SettingsAccessor {
+	getSettings(): GlobalSettings;
+	updateSettings(patch: Partial<GlobalSettings>): Promise<void>;
+}
+
 export class ApiClient {
+	private static settingsAccessor: SettingsAccessor | null = null;
+
+	public static setSettingsAccessor(accessor: SettingsAccessor | null): void {
+		ApiClient.settingsAccessor = accessor;
+	}
+
+	private static async readSettings(): Promise<GlobalSettings> {
+		if (ApiClient.settingsAccessor) {
+			return ApiClient.settingsAccessor.getSettings();
+		}
+		return await streamDeck.settings.getGlobalSettings<GlobalSettings>();
+	}
+
+	private static async persistSettingsPatch(currentSettings: GlobalSettings, patch: Partial<GlobalSettings>): Promise<void> {
+		if (ApiClient.settingsAccessor) {
+			await ApiClient.settingsAccessor.updateSettings(patch);
+			return;
+		}
+		const updated: GlobalSettings = { ...currentSettings, ...patch };
+		await streamDeck.settings.setGlobalSettings(updated);
+	}
 
 	public static async post(endpoint: string, body: any = {}): Promise<void> {
-		let settings = await streamDeck.settings.getGlobalSettings<GlobalSettings>();
-		let response;
+		const settings = await ApiClient.readSettings();
+		let response: Response;
 
 		try {
 			response = await fetch("http://" + settings.host + ":" + settings.port + endpoint, {
@@ -17,22 +43,18 @@ export class ApiClient {
 				body: JSON.stringify(body)
 			});
 		} catch (error) {
-			settings.conn_ok = false;
-			await streamDeck.settings.setGlobalSettings(settings);
+			await ApiClient.persistSettingsPatch(settings, { conn_ok: false });
 			streamDeck.logger.error("Failed to fetch ", error);
 			throw new Error("Failed to fetch" + error);
 		}
 
-		//If connection was previously bad, it is now good
+		// If connection was previously bad, it is now good
 		if (settings.conn_ok === false) {
-			settings.conn_ok = true;
-			await streamDeck.settings.setGlobalSettings(settings);
+			await ApiClient.persistSettingsPatch(settings, { conn_ok: true });
 		}
 
 		if (response.status === 401) {
-			let globalSettings = await streamDeck.settings.getGlobalSettings<GlobalSettings>();
-			globalSettings.auth_ok = false;
-			await streamDeck.settings.setGlobalSettings(globalSettings);
+			await ApiClient.persistSettingsPatch(settings, { auth_ok: false });
 		}
 
 		if (!response.ok) {
@@ -42,9 +64,9 @@ export class ApiClient {
 	}
 
 	public static async get(endpoint: string): Promise<any> {
-		let settings = await streamDeck.settings.getGlobalSettings<GlobalSettings>();
+		const settings = await ApiClient.readSettings();
 
-		let response;
+		let response: Response;
 		try {
 			response = await fetch("http://" + settings.host + ":" + settings.port + endpoint, {
 				method: "GET",
@@ -53,22 +75,18 @@ export class ApiClient {
 				}
 			});
 		} catch (error) {
-			settings.conn_ok = false;
-			await streamDeck.settings.setGlobalSettings(settings);
+			await ApiClient.persistSettingsPatch(settings, { conn_ok: false });
 			streamDeck.logger.error("Failed to fetch ", error);
 			throw new Error("Failed to fetch" + error);
 		}
 
-		//If connection was previously bad, it is now good
+		// If connection was previously bad, it is now good
 		if (settings.conn_ok === false) {
-			settings.conn_ok = true;
-			await streamDeck.settings.setGlobalSettings(settings);
+			await ApiClient.persistSettingsPatch(settings, { conn_ok: true });
 		}
 
 		if (response.status === 401) {
-			let globalSettings = await streamDeck.settings.getGlobalSettings<GlobalSettings>();
-			globalSettings.auth_ok = false;
-			await streamDeck.settings.setGlobalSettings(globalSettings);
+			await ApiClient.persistSettingsPatch(settings, { auth_ok: false });
 		}
 
 		if (!response.ok) {

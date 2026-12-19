@@ -1,13 +1,8 @@
-import {action, KeyAction, KeyDownEvent, SingletonAction, WillAppearEvent, WillDisappearEvent} from "@elgato/streamdeck";
+import {action, KeyDownEvent, SingletonAction, WillAppearEvent, WillDisappearEvent} from "@elgato/streamdeck";
 import {ApiClient} from "../common/api-client";
 import {Endpoints} from "../common/endpoints";
-import {WsClient} from "../common/ws-client";
-import {DataTypes, PlayerInfoData, RepeatChangedData} from "../common/api-types";
+import {PlayerStateChangeEvent, PlayerStateStore} from "../common/player-state-store";
 import {findInstance, findInstanceIndex} from "../common/utils";
-
-type RepeatResponse = {
-	"mode": string;
-}
 
 /**
  * Repeat Song
@@ -16,31 +11,47 @@ type RepeatResponse = {
 export class Repeat extends SingletonAction<RepeatSettings> {
 	private instances: Instance[] = [];
 
-	constructor(wsClient: WsClient) {
+	constructor(private readonly store: PlayerStateStore) {
 		super();
-		wsClient.subscribe(DataTypes.PlayerInfo, this.onPlayerInfo.bind(this));
-		wsClient.subscribe(DataTypes.RepeatChanged, this.onRepeatChanged.bind(this));
+		this.store.subscribe(this.onStateChange.bind(this));
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<RepeatSettings>): Promise<void> {
 		//Add current instance to list
 		let instance: Instance = {
 			ev: ev,
-		}
+		};
 		this.instances.push(instance);
+		this.store.registerVisibleInstance(ev.action.id, ["repeat"]);
 
-		let repeatMode: RepeatResponse = await ApiClient.get(Endpoints.RepeatMode);
-		await this.updateImage(repeatMode.mode);
+		const state = this.store.getState();
+		if (state.repeat !== null) {
+			await this.updateImage(state.repeat);
+			return;
+		}
+
+		try {
+			const repeatMode = await this.store.ensureRepeatState();
+			if (repeatMode) {
+				await this.updateImage(repeatMode);
+			}
+		} catch {
+			// Ignore transient fetch failures on appear
+		}
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<RepeatSettings>): void {
+		this.store.unregisterVisibleInstance(ev.action.id);
+
 		let instance = findInstance(this.instances, ev) as Instance;
 		let instanceIndex = findInstanceIndex(this.instances, ev);
 
-		if (!instance || instanceIndex == null) return;
+		if (instance && instanceIndex != null && instanceIndex >= 0) {
+			this.instances.splice(instanceIndex, 1);
+			return;
+		}
 
-		//Remove instance from list
-		this.instances.splice(instanceIndex, 1);
+		this.instances = this.instances.filter((item) => item.ev.action.id !== ev.action.id);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent<RepeatSettings>): Promise<void> {
@@ -51,12 +62,12 @@ export class Repeat extends SingletonAction<RepeatSettings> {
 		}
 	}
 
-	private async onPlayerInfo(data: PlayerInfoData): Promise<void> {
-		await this.updateImage(data.repeat)
-	}
-
-	private async onRepeatChanged(data: RepeatChangedData): Promise<void> {
-		await this.updateImage(data.repeat)
+	private async onStateChange(event: PlayerStateChangeEvent): Promise<void> {
+		if (event.reason === "player-info" || event.reason === "repeat-changed") {
+			if (event.state.repeat !== null) {
+				await this.updateImage(event.state.repeat);
+			}
+		}
 	}
 
 	private async updateImage(mode: string) {

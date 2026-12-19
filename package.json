@@ -1,7 +1,9 @@
 {
     "scripts": {
         "build": "rollup -c",
-        "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.kimjammer.youtube-music-controller\""
+        "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.kimjammer.youtube-music-controller\"",
+        "test": "tsc -p tsconfig.test.json && node --import ./scripts/resolve-esm.mjs --test .test-dist/tests/*.test.js",
+        "benchmark": "tsc -p tsconfig.test.json && node --import ./scripts/resolve-esm.mjs .test-dist/benchmarks/io-hops.js"
     },
     "type": "module",
     "devDependencies": {

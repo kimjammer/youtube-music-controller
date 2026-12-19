@@ -7,17 +7,8 @@ import {
 	WillDisappearEvent
 } from "@elgato/streamdeck";
 import { Jimp } from "jimp";
-import { ApiClient } from "../common/api-client";
-import { Endpoints } from "../common/endpoints";
-import { WsClient } from "../common/ws-client";
-import {
-	DataTypes,
-	PlayerInfoData,
-	PlayerStateChangedData,
-	PositionChangedData,
-	SongInfo,
-	VideoChangedData
-} from "../common/api-types";
+import { SongInfo } from "../common/api-types";
+import { PlayerStateChangeEvent, PlayerStateStore } from "../common/player-state-store";
 import { SvgScroller } from "../common/svg-scroller";
 import { MarqueeScroller } from "../common/marquee-scroller";
 
@@ -64,17 +55,14 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 	private tickCounter: number = 0;
 	private isUpdatingText: boolean = false;
 
-	constructor(wsClient: WsClient) {
+	constructor(private readonly store: PlayerStateStore) {
 		super();
 
 		this.svgScroller.setTexts("No Song Playing", "YouTube Music");
 		this.titleScroller.setText("No Song Playing");
 		this.artistScroller.setText("YouTube Music");
 
-		wsClient.subscribe(DataTypes.PlayerInfo, this.onPlayerInfo.bind(this));
-		wsClient.subscribe(DataTypes.VideoChanged, this.onVideoChanged.bind(this));
-		wsClient.subscribe(DataTypes.PlayerStateChanged, this.onPlayerStateChanged.bind(this));
-		wsClient.subscribe(DataTypes.PositionChanged, this.onPositionChanged.bind(this));
+		this.store.subscribe(this.onStateChange.bind(this));
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<NeoSongTimeSettings>): Promise<void> {
@@ -91,13 +79,22 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 		await ev.action.setFeedbackLayout(targetLayout);
 
 		this.entries.push({ action: ev.action, settings, layout: targetLayout });
+		this.store.registerVisibleInstance(ev.action.id, ["song", "playback", "position"]);
 		this.ensureAnimationTimer();
 
+		const state = this.store.getState();
+		if (state.song && state.song.title) {
+			this.isPlaying = state.isPlaying ?? !state.song.isPaused;
+			await this.applySongData(state.song, state.position);
+			return;
+		}
+
 		try {
-			const songInfo: SongInfo = await ApiClient.get(Endpoints.Song);
+			const songInfo = await this.store.ensureSongState();
 			if (songInfo && songInfo.title) {
-				this.isPlaying = !songInfo.isPaused;
-				await this.applySongData(songInfo, songInfo.elapsedSeconds ?? 0);
+				const latest = this.store.getState();
+				this.isPlaying = latest.isPlaying ?? !songInfo.isPaused;
+				await this.applySongData(songInfo, latest.position);
 			} else {
 				await this.updateAllInstances();
 			}
@@ -126,6 +123,7 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<NeoSongTimeSettings>): void {
+		this.store.unregisterVisibleInstance(ev.action.id);
 		this.entries = this.entries.filter((e) => e.action.id !== ev.action.id);
 		if (this.entries.length === 0 && this.animationTimer) {
 			clearInterval(this.animationTimer);
@@ -173,53 +171,43 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 		}
 	}
 
-	private async onPlayerInfo(data: PlayerInfoData): Promise<void> {
-		this.isPlaying = data.isPlaying ?? false;
-		if (data.song) {
-			await this.applySongData(data.song, data.position ?? 0);
-		} else {
-			this.svgScroller.setTexts("No Song Playing", "YouTube Music");
-			this.titleScroller.setText("No Song Playing");
-			this.artistScroller.setText("YouTube Music");
-			this.artwork = DEFAULT_ARTWORK;
-			this.crrImageURL = "";
-			this.songDuration = 0;
-			this.position = 0;
-			this.isPlaying = false;
-			await this.updateAllInstances();
-		}
-	}
-
-	private async onPlayerStateChanged(data: PlayerStateChangedData): Promise<void> {
-		this.isPlaying = data.isPlaying ?? false;
-		if (data.position !== undefined) {
-			this.position = data.position;
-		}
-		this.updateStateAndTime();
-	}
-
-	private async onVideoChanged(data: VideoChangedData): Promise<void> {
-		if (data.song) {
-			if (data.song.isPaused === false) {
-				this.isPlaying = true;
-			} else if (data.song.isPaused === true) {
-				try {
-					const song: SongInfo = await ApiClient.get(Endpoints.Song);
-					this.isPlaying = !song.isPaused;
-				} catch {
-					this.isPlaying = true;
-				}
+	private async onStateChange(event: PlayerStateChangeEvent): Promise<void> {
+		if (event.reason === "player-info") {
+			this.isPlaying = event.state.isPlaying ?? false;
+			if (event.state.song) {
+				await this.applySongData(event.state.song, event.state.position);
 			} else {
-				this.isPlaying = true;
+				this.svgScroller.setTexts("No Song Playing", "YouTube Music");
+				this.titleScroller.setText("No Song Playing");
+				this.artistScroller.setText("YouTube Music");
+				this.artwork = DEFAULT_ARTWORK;
+				this.crrImageURL = "";
+				this.songDuration = 0;
+				this.position = 0;
+				this.isPlaying = false;
+				await this.updateAllInstances();
 			}
-			await this.applySongData(data.song, data.position ?? 0);
+			return;
 		}
-	}
 
-	private async onPositionChanged(data: PositionChangedData): Promise<void> {
-		if (data.position !== undefined) {
-			this.position = data.position;
-			this.updateTimeOnly();
+		if (event.reason === "video-changed") {
+			if (event.state.song) {
+				this.isPlaying = event.state.isPlaying ?? true;
+				await this.applySongData(event.state.song, event.state.position);
+			}
+			return;
+		}
+
+		if (event.reason === "player-state-changed") {
+			this.isPlaying = event.state.isPlaying ?? false;
+			this.position = event.state.position;
+			await this.updateStateAndTime();
+			return;
+		}
+
+		if (event.reason === "position-changed") {
+			this.position = event.state.position;
+			await this.updateTimeOnly();
 		}
 	}
 
@@ -233,6 +221,10 @@ export class NeoSongTime extends SingletonAction<NeoSongTimeSettings> {
 
 		this.songDuration = song.songDuration || 0;
 		this.position = position;
+
+		if (this.entries.length === 0) {
+			return;
+		}
 
 		const imgUrl = song.imageSrc ?? "";
 		if (imgUrl !== this.crrImageURL) {
