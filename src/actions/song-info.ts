@@ -8,7 +8,7 @@ import {
 } from "@elgato/streamdeck";
 import {ApiClient} from "../common/api-client";
 import {Endpoints} from "../common/endpoints";
-import {Jimp} from "jimp";
+import {Jimp} from "../common/jimp";
 import {PlayerStateChangeEvent, PlayerStateStore} from "../common/player-state-store";
 import {findInstance, findInstanceIndex} from "../common/utils";
 
@@ -270,9 +270,19 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 		this.updateScrollingInterval(instance);
 	}
 	private async updateImage(ev: WillAppearEvent<SongInfoSettings> | DidReceiveSettingsEvent<SongInfoSettings>) {
-		if (!ev.action.isKey() || !this.crrImageURL) return;
+		if (!ev.action.isKey()) return;
+		if (!this.crrImageURL) {
+			await ev.action.setImage("imgs/plugin/category-icon");
+			return;
+		}
 		let gap = ev.payload.settings.gapComp ? 32: 0;
-		let albumImage = await Jimp.read(this.crrImageURL);
+		let albumImage;
+		try {
+			albumImage = await Jimp.read(this.crrImageURL);
+		} catch {
+			await ev.action.setImage("imgs/plugin/category-icon");
+			return;
+		}
 		let processed = albumImage.scaleToFit({w: 288+gap, h:288+gap});
 
 		//Crop image to quadrant

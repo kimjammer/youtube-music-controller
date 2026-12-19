@@ -3,7 +3,8 @@
 	"compilerOptions": {
 		"outDir": ".test-dist",
 		"rootDir": ".",
-		"sourceMap": false
+		"sourceMap": false,
+		"rewriteRelativeImportExtensions": true
 	},
 	"include": [
 		"src/**/*.ts",

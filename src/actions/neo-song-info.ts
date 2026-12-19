@@ -6,7 +6,7 @@ import {
 	WillAppearEvent,
 	WillDisappearEvent
 } from "@elgato/streamdeck";
-import { Jimp } from "jimp";
+import { Jimp } from "../common/jimp";
 import { SongInfo } from "../common/api-types";
 import { PlayerStateChangeEvent, PlayerStateStore } from "../common/player-state-store";
 import { SvgScroller } from "../common/svg-scroller";
