@@ -1,4 +1,4 @@
-import { Jimp } from "jimp";
+import { Jimp } from "./jimp";
 
 export interface ArtworkImage {
 	readonly width: number;

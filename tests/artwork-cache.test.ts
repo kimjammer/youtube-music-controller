@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { Jimp } from "jimp";
+import { Jimp } from "../src/common/jimp";
 import { ArtworkCache } from "../src/common/artwork-cache";
 import { DataTypes, MediaType, PlayerInfoData, SongInfo as SongInfoPayload, VideoChangedData } from "../src/common/api-types";
 import { ApiClient } from "../src/common/api-client";

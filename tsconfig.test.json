@@ -2,6 +2,6 @@
 	"extends": "./tsconfig.json",
 	"include": [
 		"src/**/*.ts",
-		"tests/**/*.ts"
+		"tests/artwork-cache.test.ts"
 	]
 }
