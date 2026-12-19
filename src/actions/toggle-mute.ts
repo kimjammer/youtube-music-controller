@@ -2,7 +2,7 @@ import {action, KeyDownEvent, SingletonAction, WillAppearEvent, WillDisappearEve
 import {ApiClient} from "../common/api-client";
 import {Endpoints} from "../common/endpoints";
 import {PlayerStateChangeEvent, PlayerStateStore} from "../common/player-state-store";
-import {findInstance, findInstanceIndex} from "../common/utils";
+import {findInstanceIndex} from "../common/utils";
 
 /**
  * Toggles mute
@@ -17,11 +17,16 @@ export class ToggleMute extends SingletonAction<ToggleMuteSettings> {
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<ToggleMuteSettings>): Promise<void> {
-		//Add current instance to list
+		// Add or replace current instance in list (deduplicated by action ID)
 		let instance: Instance = {
 			ev: ev,
 		};
-		this.instances.push(instance);
+		const existingIndex = findInstanceIndex(this.instances, ev);
+		if (existingIndex != null && existingIndex >= 0) {
+			this.instances[existingIndex] = instance;
+		} else {
+			this.instances.push(instance);
+		}
 		this.store.registerVisibleInstance(ev.action.id, ["volume"]);
 
 		const state = this.store.getState();
@@ -32,6 +37,7 @@ export class ToggleMute extends SingletonAction<ToggleMuteSettings> {
 
 		try {
 			const volumeStatus = await this.store.ensureVolumeState();
+			if (!this.instances.includes(instance)) return;
 			if (volumeStatus) {
 				await this.updateImage(volumeStatus.isMuted);
 			}
@@ -42,16 +48,11 @@ export class ToggleMute extends SingletonAction<ToggleMuteSettings> {
 
 	override onWillDisappear(ev: WillDisappearEvent<ToggleMuteSettings>): void {
 		this.store.unregisterVisibleInstance(ev.action.id);
+		const instanceIndex = findInstanceIndex(this.instances, ev);
+		if (instanceIndex == null || instanceIndex < 0) return;
 
-		let instance = findInstance(this.instances, ev) as Instance;
-		let instanceIndex = findInstanceIndex(this.instances, ev);
-
-		if (instance && instanceIndex != null && instanceIndex >= 0) {
-			this.instances.splice(instanceIndex, 1);
-			return;
-		}
-
-		this.instances = this.instances.filter((item) => item.ev.action.id !== ev.action.id);
+		// Remove instance from list
+		this.instances.splice(instanceIndex, 1);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent<ToggleMuteSettings>): Promise<void> {
@@ -71,7 +72,8 @@ export class ToggleMute extends SingletonAction<ToggleMuteSettings> {
 	}
 
 	private async updateImage(state: boolean) {
-		for (let instance of this.instances) {
+		for (let instance of [...this.instances]) {
+			if (!this.instances.includes(instance)) continue;
 			if (!instance.ev.action.isKey()) continue;
 			if (state) {
 				await instance.ev.action.setImage("imgs/actions/volume-mute/volume-mute");

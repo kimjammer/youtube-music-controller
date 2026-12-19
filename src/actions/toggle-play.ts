@@ -2,7 +2,7 @@ import {action, KeyDownEvent, SingletonAction, WillAppearEvent, WillDisappearEve
 import {ApiClient} from "../common/api-client";
 import {Endpoints} from "../common/endpoints";
 import {PlayerStateChangeEvent, PlayerStateStore} from "../common/player-state-store";
-import {findInstance, findInstanceIndex} from "../common/utils";
+import {findInstanceIndex} from "../common/utils";
 
 
 /**
@@ -18,21 +18,28 @@ export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<TogglePlaySettings>): Promise<void> {
-		//Add current instance to list
+		// Add or replace current instance in list (deduplicated by action ID)
 		let instance: Instance = {
 			ev: ev,
 		};
-		this.instances.push(instance);
+		const existingIndex = findInstanceIndex(this.instances, ev);
+		if (existingIndex != null && existingIndex >= 0) {
+			this.instances[existingIndex] = instance;
+		} else {
+			this.instances.push(instance);
+		}
 		this.store.registerVisibleInstance(ev.action.id, ["playback", "settings"]);
 
 		const state = this.store.getState();
-		if (ev.action.isKey()) {
+		if (this.instances.includes(instance) && ev.action.isKey()) {
 			if (!state.settings.auth_ok) {
 				await ev.action.setTitle("Please\nAuthorize");
 			} else {
 				await ev.action.setTitle("");
 			}
 		}
+
+		if (!this.instances.includes(instance)) return;
 
 		if (state.isPlaying !== null) {
 			await this.updateImage(state.isPlaying);
@@ -41,6 +48,7 @@ export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 
 		try {
 			const songInfo = await this.store.ensureSongState();
+			if (!this.instances.includes(instance)) return;
 			if (songInfo) {
 				await this.updateImage(!songInfo.isPaused);
 			}
@@ -51,16 +59,10 @@ export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 
 	override onWillDisappear(ev: WillDisappearEvent<TogglePlaySettings>): void {
 		this.store.unregisterVisibleInstance(ev.action.id);
+		const instanceIndex = findInstanceIndex(this.instances, ev);
+		if (instanceIndex == null || instanceIndex < 0) return;
 
-		let instance = findInstance(this.instances, ev) as Instance;
-		let instanceIndex = findInstanceIndex(this.instances, ev);
-
-		if (instance && instanceIndex != null && instanceIndex >= 0) {
-			this.instances.splice(instanceIndex, 1);
-			return;
-		}
-
-		this.instances = this.instances.filter((item) => item.ev.action.id !== ev.action.id);
+		this.instances.splice(instanceIndex, 1);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent<TogglePlaySettings>): Promise<void> {
@@ -74,7 +76,8 @@ export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 
 	private async onStateChange(event: PlayerStateChangeEvent): Promise<void> {
 		if (event.reason === "settings") {
-			for (let instance of this.instances) {
+			for (let instance of [...this.instances]) {
+				if (!this.instances.includes(instance)) continue;
 				if (!instance.ev.action.isKey()) continue;
 				if (!event.state.settings.auth_ok) {
 					await instance.ev.action.setTitle("Please\nAuthorize");
@@ -97,7 +100,8 @@ export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 	}
 
 	private async updateImage(isPlaying: boolean) {
-		for (let instance of this.instances) {
+		for (let instance of [...this.instances]) {
+			if (!this.instances.includes(instance)) continue;
 			if (!instance.ev.action.isKey()) continue;
 			if (isPlaying) {
 				await instance.ev.action.setImage("imgs/actions/toggle-play/pause");

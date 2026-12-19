@@ -6,7 +6,7 @@ import {
 	WillAppearEvent,
 	WillDisappearEvent
 } from "@elgato/streamdeck";
-import { Jimp } from "../common/jimp";
+import { ArtworkCache, artworkCache as sharedArtworkCache } from "../common/artwork-cache";
 import { SongInfo } from "../common/api-types";
 import { PlayerStateChangeEvent, PlayerStateStore } from "../common/player-state-store";
 import { SvgScroller } from "../common/svg-scroller";
@@ -36,15 +36,20 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 
 	private artwork: string = DEFAULT_ARTWORK;
 	private crrImageURL: string = "";
+	private loadedArtworkURL: string = "";
 	private songDuration: number = 0;
 	private position: number = 0;
 	private isPlaying: boolean = false;
 	private animationTimer: NodeJS.Timeout | null = null;
+	private animationTimerInterval: number | null = null;
 	private tickCounter: number = 0;
 	private isUpdatingText: boolean = false;
+	private lastSentProgress: number | null = null;
+	private readonly artworkCache: ArtworkCache;
 
-	constructor(private readonly store: PlayerStateStore) {
+	constructor(private readonly store: PlayerStateStore, artworkCache: ArtworkCache = sharedArtworkCache) {
 		super();
+		this.artworkCache = artworkCache;
 
 		this.svgScroller.setTexts("No Song Playing", "YouTube Music");
 		this.titleScroller.setText("No Song Playing");
@@ -68,7 +73,8 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 
 		this.entries.push({ action: ev.action, settings, layout: targetLayout });
 		this.store.registerVisibleInstance(ev.action.id, ["song", "playback", "position"]);
-		this.ensureAnimationTimer();
+		this.lastSentProgress = null;
+		this.syncAnimationTimer();
 
 		const state = this.store.getState();
 		if (state.song && state.song.title) {
@@ -84,10 +90,14 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 				this.isPlaying = latest.isPlaying ?? !songInfo.isPaused;
 				await this.applySongData(songInfo, latest.position);
 			} else {
+				await this.hydrateArtwork(this.crrImageURL);
 				await this.updateAllInstances();
+				this.syncAnimationTimer();
 			}
 		} catch {
+			await this.hydrateArtwork(this.crrImageURL);
 			await this.updateAllInstances();
+			this.syncAnimationTimer();
 		}
 	}
 
@@ -107,21 +117,52 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 			await entry.action.setFeedbackLayout(targetLayout);
 		}
 
+		this.lastSentProgress = null;
 		await this.updateEntryFeedback(entry);
+		this.syncAnimationTimer();
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<NeoSongInfoSettings>): void {
 		this.store.unregisterVisibleInstance(ev.action.id);
 		this.entries = this.entries.filter((e) => e.action.id !== ev.action.id);
-		if (this.entries.length === 0 && this.animationTimer) {
+		if (this.entries.length === 0) {
+			this.lastSentProgress = null;
+		}
+		this.syncAnimationTimer();
+	}
+
+	private syncAnimationTimer(): void {
+		let desiredInterval: number | null = null;
+
+		if (this.entries.length > 0) {
+			const anySvg = this.entries.some((e) => e.settings.scrollerType !== "marquee");
+			const anyMarquee = this.entries.some((e) => e.settings.scrollerType === "marquee");
+			const needsScrolling =
+				(anySvg && this.svgScroller.isScrollingActive) ||
+				(anyMarquee && (this.titleScroller.needsScroll() || this.artistScroller.needsScroll()));
+			const needsProgressTick =
+				this.isPlaying && this.songDuration > 0 && this.position < this.songDuration;
+
+			if (needsScrolling) {
+				desiredInterval = 100;
+			} else if (needsProgressTick) {
+				desiredInterval = 1000;
+			}
+		}
+
+		if (desiredInterval === this.animationTimerInterval) {
+			return;
+		}
+
+		if (this.animationTimer) {
 			clearInterval(this.animationTimer);
 			this.animationTimer = null;
 		}
-	}
+		this.animationTimerInterval = desiredInterval;
+		this.tickCounter = 0;
 
-	private ensureAnimationTimer(): void {
-		if (!this.animationTimer) {
-			// Master ticker at 100ms (10 FPS / 10 Hz)
+		if (desiredInterval === 100) {
+			// Master ticker at 100ms (10 FPS / 10 Hz) when scrolling is active
 			this.animationTimer = setInterval(() => {
 				this.tickCounter++;
 
@@ -156,6 +197,17 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 					}
 				}
 			}, 100);
+		} else if (desiredInterval === 1000) {
+			// 1-second ticker when only playback progress is advancing
+			this.animationTimer = setInterval(() => {
+				if (this.isPlaying && this.songDuration > 0 && this.position < this.songDuration) {
+					this.position += 1;
+					this.updateProgressOnly();
+				}
+				if (!this.isPlaying || this.songDuration <= 0 || this.position >= this.songDuration) {
+					this.syncAnimationTimer();
+				}
+			}, 1000);
 		}
 	}
 
@@ -170,10 +222,12 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 				this.artistScroller.setText("YouTube Music");
 				this.artwork = DEFAULT_ARTWORK;
 				this.crrImageURL = "";
+				this.loadedArtworkURL = "";
 				this.songDuration = 0;
 				this.position = 0;
 				this.isPlaying = false;
 				await this.updateAllInstances();
+				this.syncAnimationTimer();
 			}
 			return;
 		}
@@ -189,13 +243,39 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 		if (event.reason === "player-state-changed") {
 			this.isPlaying = event.state.isPlaying ?? false;
 			this.position = event.state.position;
+			this.syncAnimationTimer();
 			await this.updateProgressOnly();
 			return;
 		}
 
 		if (event.reason === "position-changed") {
 			this.position = event.state.position;
+			this.syncAnimationTimer();
 			await this.updateProgressOnly();
+		}
+	}
+
+	private async hydrateArtwork(imgUrl: string): Promise<void> {
+		if (!imgUrl) {
+			this.artwork = DEFAULT_ARTWORK;
+			this.loadedArtworkURL = "";
+			return;
+		}
+		if (imgUrl === this.loadedArtworkURL) {
+			return;
+		}
+
+		try {
+			const rendered = await this.artworkCache.getNeoThumbnail(imgUrl);
+			if (this.crrImageURL === imgUrl) {
+				this.artwork = rendered;
+				this.loadedArtworkURL = imgUrl;
+			}
+		} catch {
+			if (this.crrImageURL === imgUrl) {
+				this.artwork = DEFAULT_ARTWORK;
+				this.loadedArtworkURL = "";
+			}
 		}
 	}
 
@@ -210,27 +290,20 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 		this.songDuration = song.songDuration || 0;
 		this.position = position;
 
+		const imgUrl = song.imageSrc ?? "";
+		this.crrImageURL = imgUrl;
+
 		if (this.entries.length === 0) {
+			if (imgUrl !== this.loadedArtworkURL) {
+				this.artwork = DEFAULT_ARTWORK;
+				this.loadedArtworkURL = "";
+			}
 			return;
 		}
 
-		const imgUrl = song.imageSrc ?? "";
-		if (imgUrl !== this.crrImageURL) {
-			this.crrImageURL = imgUrl;
-			if (imgUrl) {
-				try {
-					const albumImage = await Jimp.read(imgUrl);
-					const processed = albumImage.scaleToFit({ w: 50, h: 50 });
-					this.artwork = await processed.getBase64("image/png");
-				} catch {
-					this.artwork = DEFAULT_ARTWORK;
-				}
-			} else {
-				this.artwork = DEFAULT_ARTWORK;
-			}
-		}
-
+		await this.hydrateArtwork(imgUrl);
 		await this.updateAllInstances();
+		this.syncAnimationTimer();
 	}
 
 	private calculateProgress(): number {
@@ -266,7 +339,12 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 	}
 
 	private async updateProgressOnly(): Promise<void> {
+		if (this.entries.length === 0) return;
 		const progress = this.calculateProgress();
+		if (progress === this.lastSentProgress) {
+			return;
+		}
+		this.lastSentProgress = progress;
 		for (const entry of this.entries) {
 			try {
 				await entry.action.setFeedback({
@@ -280,7 +358,7 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 		}
 	}
 
-	private async updateEntryFeedback(entry: ActionEntry): Promise<void> {
+	private async updateEntryFeedback(entry: ActionEntry, svgUri?: string): Promise<void> {
 		const progress = this.calculateProgress();
 		if (entry.settings.scrollerType === "marquee") {
 			await entry.action.setFeedback({
@@ -294,7 +372,7 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 		} else {
 			await entry.action.setFeedback({
 				artwork: this.artwork,
-				text_canvas: this.svgScroller.renderDataUri(),
+				text_canvas: svgUri ?? this.svgScroller.renderDataUri(),
 				progress: {
 					value: progress
 				}
@@ -303,13 +381,22 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 	}
 
 	private async updateAllInstances(): Promise<void> {
+		if (this.entries.length === 0) {
+			this.lastSentProgress = null;
+			return;
+		}
+		let svgUri: string | undefined;
 		for (const entry of this.entries) {
 			try {
-				await this.updateEntryFeedback(entry);
+				if (entry.settings.scrollerType !== "marquee" && svgUri === undefined) {
+					svgUri = this.svgScroller.renderDataUri();
+				}
+				await this.updateEntryFeedback(entry, svgUri);
 			} catch {
 				// Ignore transient errors
 			}
 		}
+		this.lastSentProgress = this.calculateProgress();
 	}
 }
 

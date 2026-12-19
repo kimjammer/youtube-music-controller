@@ -153,30 +153,14 @@ export class PlayerStateStore implements SettingsAccessor {
 		this.settingsClient = options.settingsClient ?? (streamDeck.settings as unknown as SettingsClientLike);
 		this.apiClient = options.apiClient ?? ApiClient;
 
-		this.boundOnPlayerInfo = (data) => {
-			void this.handlePlayerInfo(data);
-		};
-		this.boundOnVideoChanged = (data) => {
-			void this.handleVideoChanged(data);
-		};
-		this.boundOnPlayerStateChanged = (data) => {
-			void this.handlePlayerStateChanged(data);
-		};
-		this.boundOnPositionChanged = (data) => {
-			void this.handlePositionChanged(data);
-		};
-		this.boundOnVolumeChanged = (data) => {
-			void this.handleVolumeChanged(data);
-		};
-		this.boundOnRepeatChanged = (data) => {
-			void this.handleRepeatChanged(data);
-		};
-		this.boundOnShuffleChanged = (data) => {
-			void this.handleShuffleChanged(data);
-		};
-		this.boundOnConnectionChange = (connected) => {
-			void this.handleConnectionChange(connected);
-		};
+		this.boundOnPlayerInfo = (data) => this.handlePlayerInfo(data);
+		this.boundOnVideoChanged = (data) => this.handleVideoChanged(data);
+		this.boundOnPlayerStateChanged = (data) => this.handlePlayerStateChanged(data);
+		this.boundOnPositionChanged = (data) => this.handlePositionChanged(data);
+		this.boundOnVolumeChanged = (data) => this.handleVolumeChanged(data);
+		this.boundOnRepeatChanged = (data) => this.handleRepeatChanged(data);
+		this.boundOnShuffleChanged = (data) => this.handleShuffleChanged(data);
+		this.boundOnConnectionChange = (connected) => this.handleConnectionChange(connected);
 
 		this.apiClient.setSettingsAccessor?.(this);
 
@@ -362,7 +346,7 @@ export class PlayerStateStore implements SettingsAccessor {
 			this.inFlightSongFetch = (async () => {
 				try {
 					const response = await this.apiClient.get(Endpoints.Song);
-					if (response && typeof response === "object" && "title" in response) {
+					if (response && typeof response === "object" && ("title" in response || "isPaused" in response)) {
 						const song = response as SongInfo;
 						this.state.song = song;
 						this.state.isPlaying = !song.isPaused;

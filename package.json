@@ -2,8 +2,10 @@
     "scripts": {
         "build": "rollup -c",
         "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.kimjammer.youtube-music-controller\"",
-        "test": "tsc -p tsconfig.test.json && node --import ./scripts/resolve-esm.mjs --test .test-dist/tests/*.test.js tests/*.test.mjs",
-        "benchmark": "tsc -p tsconfig.test.json && node --import ./scripts/resolve-esm.mjs .test-dist/benchmarks/io-hops.js"
+        "test": "tsc -p tsconfig.test.json && node --import ./scripts/resolve-esm.mjs --test .test-dist/tests/*.test.js .test-dist/test/*.test.js tests/*.test.mjs",
+        "benchmark": "npm run benchmark:io && npm run benchmark:neo",
+        "benchmark:io": "tsc -p tsconfig.test.json && node --import ./scripts/resolve-esm.mjs .test-dist/benchmarks/io-hops.js",
+        "benchmark:neo": "node scripts/benchmark-neo-actions.mjs"
     },
     "type": "module",
     "devDependencies": {
