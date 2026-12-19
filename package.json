@@ -1,7 +1,7 @@
 {
     "scripts": {
         "build": "rollup -c",
-        "test": "node --test tests/*.test.mjs && node tests/run-tests.mjs",
+        "test": "node --test tests/jimp.test.ts tests/*.test.mjs && node tests/run-tests.mjs",
         "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.kimjammer.youtube-music-controller\""
     },
     "type": "module",
@@ -21,7 +21,11 @@
     },
     "dependencies": {
         "@elgato/streamdeck": "^3.0.1",
-        "jimp": "^1.6.1",
+        "@jimp/core": "^1.6.1",
+        "@jimp/js-jpeg": "^1.6.1",
+        "@jimp/js-png": "^1.6.1",
+        "@jimp/plugin-crop": "^1.6.1",
+        "@jimp/plugin-resize": "^1.6.1",
         "ws": "^8.22.0"
     }
 }
