@@ -124,7 +124,7 @@ describe("SongInfo", () => {
 		fs.mkdirSync(cacheDir, { recursive: true });
 		const bundle = await rollup({
 			input: path.join(repoDir, "src/actions/song-info.ts"),
-			external: ["@elgato/streamdeck", "jimp", "ws"],
+			external: ["@elgato/streamdeck", /^@jimp\//, "ws"],
 			plugins: [
 				typescript({ tsconfig: path.join(repoDir, "tsconfig.json"), sourceMap: false }),
 				nodeResolve({ browser: false, exportConditions: ["node"], preferBuiltins: true }),
