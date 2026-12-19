@@ -8,7 +8,7 @@ import streamDeck, {
 } from "@elgato/streamdeck";
 import {ApiClient} from "../common/api-client";
 import {Endpoints} from "../common/endpoints";
-import {Jimp} from "../common/jimp";
+import {ArtworkCache, artworkCache as sharedArtworkCache} from "../common/artwork-cache";
 import {WsClient} from "../common/ws-client";
 import {DataTypes, PlayerInfoData, VideoChangedData} from "../common/api-types";
 import {findInstance, findInstanceIndex} from "../common/utils";
@@ -24,9 +24,11 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 	private album: string = "";
 
 	private instances: Instance[] = [];
+	private readonly artworkCache: ArtworkCache;
 
-	constructor(wsClient: WsClient) {
+	constructor(wsClient: WsClient, artworkCache: ArtworkCache = sharedArtworkCache) {
 		super();
+		this.artworkCache = artworkCache;
 		wsClient.subscribe(DataTypes.PlayerInfo, this.onPlayerInfo.bind(this));
 		wsClient.subscribe(DataTypes.VideoChanged, this.onVideoChanged.bind(this));
 	}
@@ -56,6 +58,9 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 		}
 
 		await this.syncTitleAndScrolling(instance);
+		if (this.crrImageURL !== "" && this.instances.includes(instance)) {
+			await this.updateImage(ev);
+		}
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<SongInfoSettings>): void {
@@ -112,24 +117,12 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 			this.artist = "";
 			this.album = "";
 		}
+		if (this.instances.length === 0) return;
 
 		const metadataChanged =
 			prevTitle !== this.title || prevArtist !== this.artist || prevAlbum !== this.album;
 
-		for (let instance of [...this.instances]) {
-			if (!this.instances.includes(instance)) continue;
-			if (!instance.ev.action.isKey()) continue;
-			if (metadataChanged) {
-				instance.scrollIndices = [0, 0, 0];
-			}
-			await this.syncTitleAndScrolling(instance);
-			if (!this.instances.includes(instance)) continue;
-			if (this.crrImageURL !== "") {
-				await this.updateImage(instance.ev);
-			} else {
-				await instance.ev.action.setImage("imgs/plugin/category-icon");
-			}
-		}
+		await this.updateAllInstances(metadataChanged);
 	}
 
 	private async onVideoChanged(data: VideoChangedData): Promise<void> {
@@ -141,24 +134,29 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 		this.title = data.song.title;
 		this.artist = data.song.artist;
 		this.album = data.song.album ?? "";
+		if (this.instances.length === 0) return;
 
 		const metadataChanged =
 			prevTitle !== this.title || prevArtist !== this.artist || prevAlbum !== this.album;
 
-		for (let instance of [...this.instances]) {
-			if (!this.instances.includes(instance)) continue;
-			if (!instance.ev.action.isKey()) continue;
-			if (metadataChanged) {
-				instance.scrollIndices = [0, 0, 0];
-			}
-			await this.syncTitleAndScrolling(instance);
-			if (!this.instances.includes(instance)) continue;
-			if (this.crrImageURL !== "") {
+		await this.updateAllInstances(metadataChanged);
+	}
+
+	private async updateAllInstances(metadataChanged: boolean): Promise<void> {
+		const keyInstances = this.instances.filter((instance) => instance.ev.action.isKey());
+		if (keyInstances.length === 0) return;
+
+		await Promise.all(
+			keyInstances.map(async (instance) => {
+				if (!this.instances.includes(instance)) return;
+				if (metadataChanged) {
+					instance.scrollIndices = [0, 0, 0];
+				}
+				await this.syncTitleAndScrolling(instance);
+				if (!this.instances.includes(instance)) return;
 				await this.updateImage(instance.ev);
-			} else {
-				await instance.ev.action.setImage("imgs/plugin/category-icon");
-			}
-		}
+			})
+		);
 	}
 
 	private normalizeScrollSpeed(value: unknown): number {
@@ -274,34 +272,24 @@ export class SongInfo extends SingletonAction<SongInfoSettings> {
 
 	private async updateImage(ev: WillAppearEvent<SongInfoSettings> | DidReceiveSettingsEvent<SongInfoSettings>) {
 		if (!ev.action.isKey()) return;
-		if (!this.crrImageURL) {
+		const targetUrl = this.crrImageURL;
+		if (targetUrl === "") {
 			await ev.action.setImage("imgs/plugin/category-icon");
 			return;
 		}
-		let gap = ev.payload.settings.gapComp ? 32: 0;
-		let albumImage;
+
 		try {
-			albumImage = await Jimp.read(this.crrImageURL);
+			const rendered = await this.artworkCache.getSongInfoImage(
+				targetUrl,
+				ev.payload.settings.quadrant,
+				ev.payload.settings.gapComp
+			);
+			if (this.crrImageURL !== targetUrl) return;
+			await ev.action.setImage(rendered);
 		} catch {
+			if (this.crrImageURL !== targetUrl) return;
 			await ev.action.setImage("imgs/plugin/category-icon");
-			return;
 		}
-		let processed = albumImage.scaleToFit({w: 288+gap, h:288+gap});
-
-		//Crop image to quadrant
-		if (ev.payload.settings.quadrant == "tl") {
-			processed = albumImage.crop({x: 0, y: 0, w: albumImage.width/2 - gap/2, h: albumImage.height/2 - gap/2});
-		} else if (ev.payload.settings.quadrant == "tr") {
-			processed = albumImage.crop({x: albumImage.width/2 + gap/2, y: 0, w: albumImage.width/2 - gap/2, h: albumImage.height/2 - gap/2});
-		} else if (ev.payload.settings.quadrant == "bl") {
-			processed = albumImage.crop({x: 0, y: albumImage.height/2 + gap/2, w: albumImage.width/2 - gap/2, h: albumImage.height/2 - gap/2});
-		} else if (ev.payload.settings.quadrant == "br") {
-			processed = albumImage.crop({x: albumImage.width/2 + gap/2, y: albumImage.height/2 + gap/2, w: albumImage.width/2 - gap/2, h: albumImage.height/2 - gap/2});
-		} else {
-			processed = albumImage.crop({x: 0, y: 0, w: albumImage.width, h: albumImage.height});
-		}
-
-		await ev.action.setImage(await processed.getBase64("image/png"));
 	}
 
 	//Scroll position of title, artist, album

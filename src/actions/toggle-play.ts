@@ -19,14 +19,32 @@ export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 		wsClient.subscribe(DataTypes.PlayerInfo, this.onPlayerInfo.bind(this));
 		wsClient.subscribe(DataTypes.PlayerStateChanged, this.onPlayerStateChanged.bind(this));
 		wsClient.subscribe(DataTypes.VideoChanged, this.onVideoChanged.bind(this));
+
+		// Listen for changes to global settings (specifically auth_ok) once for all active instances
+		streamDeck.settings.onDidReceiveGlobalSettings<GlobalSettings>(async (event) => {
+			for (let instance of [...this.instances]) {
+				if (!this.instances.includes(instance)) continue;
+				if (!instance.ev.action.isKey()) continue;
+				if (!event.settings.auth_ok) {
+					await instance.ev.action.setTitle("Please\nAuthorize");
+				} else {
+					await instance.ev.action.setTitle("");
+				}
+			}
+		});
 	}
 
 	override async onWillAppear(ev: WillAppearEvent<TogglePlaySettings>): Promise<void> {
-		//Add current instance to list
+		// Add or replace current instance in list (deduplicated by action ID)
 		let instance: Instance = {
 			ev: ev,
+		};
+		const existingIndex = findInstanceIndex(this.instances, ev);
+		if (existingIndex != null && existingIndex >= 0) {
+			this.instances[existingIndex] = instance;
+		} else {
+			this.instances.push(instance);
 		}
-		this.instances.push(instance);
 
 		//Check the settings
 		let settings: GlobalSettings = await streamDeck.settings.getGlobalSettings<GlobalSettings>();
@@ -48,26 +66,16 @@ export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 		if (!settings.auth_ok) {
 			settings.auth_ok = false;
 			settingsChanged = true;
-			if (ev.action.isKey()) {
-				await ev.action.setTitle("Please\nAuthorize")
+			if (this.instances.includes(instance) && ev.action.isKey()) {
+				await ev.action.setTitle("Please\nAuthorize");
 			}
 		}
 		if (settingsChanged) {
 			await streamDeck.settings.setGlobalSettings(settings);
 		}
 
-		//Listen for changes to global settings (specifically auth_ok)
-		streamDeck.settings.onDidReceiveGlobalSettings<GlobalSettings>(async (event) => {
-			if (ev.action.isKey()) {
-				if (!event.settings.auth_ok) {
-					await ev.action.setTitle("Please\nAuthorize")
-				} else {
-					await ev.action.setTitle("");
-				}
-			}
-		})
-
 		let songInfo: SongInfo = await ApiClient.get(Endpoints.Song);
+		if (!this.instances.includes(instance)) return;
 		await this.updateImage(!songInfo.isPaused);
 	}
 
@@ -75,7 +83,7 @@ export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 		let instance = findInstance(this.instances, ev) as Instance;
 		let instanceIndex = findInstanceIndex(this.instances, ev);
 
-		if (!instance || instanceIndex == null) return;
+		if (!instance || instanceIndex == null || instanceIndex < 0) return;
 
 		//Remove instance from list
 		this.instances.splice(instanceIndex, 1);
@@ -115,7 +123,8 @@ export class TogglePlay extends SingletonAction<TogglePlaySettings> {
 	}
 
 	private async updateImage(isPlaying: boolean) {
-		for (let instance of this.instances) {
+		for (let instance of [...this.instances]) {
+			if (!this.instances.includes(instance)) continue;
 			if (!instance.ev.action.isKey()) continue;
 			if (isPlaying) {
 				await instance.ev.action.setImage("imgs/actions/toggle-play/pause");
