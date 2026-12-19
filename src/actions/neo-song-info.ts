@@ -6,7 +6,7 @@ import {
 	WillAppearEvent,
 	WillDisappearEvent
 } from "@elgato/streamdeck";
-import { Jimp } from "../common/jimp";
+import { ArtworkCache, artworkCache as sharedArtworkCache } from "../common/artwork-cache";
 import { ApiClient } from "../common/api-client";
 import { Endpoints } from "../common/endpoints";
 import { WsClient } from "../common/ws-client";
@@ -45,15 +45,18 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 
 	private artwork: string = DEFAULT_ARTWORK;
 	private crrImageURL: string = "";
+	private loadedArtworkURL: string = "";
 	private songDuration: number = 0;
 	private position: number = 0;
 	private isPlaying: boolean = false;
 	private animationTimer: NodeJS.Timeout | null = null;
 	private tickCounter: number = 0;
 	private isUpdatingText: boolean = false;
+	private readonly artworkCache: ArtworkCache;
 
-	constructor(wsClient: WsClient) {
+	constructor(wsClient: WsClient, artworkCache: ArtworkCache = sharedArtworkCache) {
 		super();
+		this.artworkCache = artworkCache;
 
 		this.svgScroller.setTexts("No Song Playing", "YouTube Music");
 		this.titleScroller.setText("No Song Playing");
@@ -87,9 +90,11 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 				this.isPlaying = !songInfo.isPaused;
 				await this.applySongData(songInfo, songInfo.elapsedSeconds ?? 0);
 			} else {
+				await this.hydrateArtwork(this.crrImageURL);
 				await this.updateAllInstances();
 			}
 		} catch {
+			await this.hydrateArtwork(this.crrImageURL);
 			await this.updateAllInstances();
 		}
 	}
@@ -171,10 +176,13 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 			this.artistScroller.setText("YouTube Music");
 			this.artwork = DEFAULT_ARTWORK;
 			this.crrImageURL = "";
+			this.loadedArtworkURL = "";
 			this.songDuration = 0;
 			this.position = 0;
 			this.isPlaying = false;
-			await this.updateAllInstances();
+			if (this.entries.length > 0) {
+				await this.updateAllInstances();
+			}
 		}
 	}
 
@@ -191,11 +199,15 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 			if (data.song.isPaused === false) {
 				this.isPlaying = true;
 			} else if (data.song.isPaused === true) {
-				try {
-					const song: SongInfo = await ApiClient.get(Endpoints.Song);
-					this.isPlaying = !song.isPaused;
-				} catch {
-					this.isPlaying = true;
+				if (this.entries.length === 0) {
+					this.isPlaying = false;
+				} else {
+					try {
+						const song: SongInfo = await ApiClient.get(Endpoints.Song);
+						this.isPlaying = !song.isPaused;
+					} catch {
+						this.isPlaying = true;
+					}
 				}
 			} else {
 				this.isPlaying = true;
@@ -211,6 +223,30 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 		}
 	}
 
+	private async hydrateArtwork(imgUrl: string): Promise<void> {
+		if (!imgUrl) {
+			this.artwork = DEFAULT_ARTWORK;
+			this.loadedArtworkURL = "";
+			return;
+		}
+		if (imgUrl === this.loadedArtworkURL) {
+			return;
+		}
+
+		try {
+			const rendered = await this.artworkCache.getNeoThumbnail(imgUrl);
+			if (this.crrImageURL === imgUrl) {
+				this.artwork = rendered;
+				this.loadedArtworkURL = imgUrl;
+			}
+		} catch {
+			if (this.crrImageURL === imgUrl) {
+				this.artwork = DEFAULT_ARTWORK;
+				this.loadedArtworkURL = "";
+			}
+		}
+	}
+
 	private async applySongData(song: SongInfo, position: number): Promise<void> {
 		const title = song.title || "No Song Playing";
 		const artist = song.artist || "YouTube Music";
@@ -223,21 +259,17 @@ export class NeoSongInfo extends SingletonAction<NeoSongInfoSettings> {
 		this.position = position;
 
 		const imgUrl = song.imageSrc ?? "";
-		if (imgUrl !== this.crrImageURL) {
-			this.crrImageURL = imgUrl;
-			if (imgUrl) {
-				try {
-					const albumImage = await Jimp.read(imgUrl);
-					const processed = albumImage.scaleToFit({ w: 50, h: 50 });
-					this.artwork = await processed.getBase64("image/png");
-				} catch {
-					this.artwork = DEFAULT_ARTWORK;
-				}
-			} else {
+		this.crrImageURL = imgUrl;
+
+		if (this.entries.length === 0) {
+			if (imgUrl !== this.loadedArtworkURL) {
 				this.artwork = DEFAULT_ARTWORK;
+				this.loadedArtworkURL = "";
 			}
+			return;
 		}
 
+		await this.hydrateArtwork(imgUrl);
 		await this.updateAllInstances();
 	}
 
