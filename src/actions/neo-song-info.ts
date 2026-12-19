@@ -6,7 +6,7 @@ import {
 	WillAppearEvent,
 	WillDisappearEvent
 } from "@elgato/streamdeck";
-import { Jimp } from "jimp";
+import { Jimp } from "../common/jimp";
 import { ApiClient } from "../common/api-client";
 import { Endpoints } from "../common/endpoints";
 import { WsClient } from "../common/ws-client";
